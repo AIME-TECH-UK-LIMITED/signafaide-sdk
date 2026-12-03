@@ -4,7 +4,7 @@ import { SignafaideError } from "../src/http.js";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { main, statusLines } from "../src/cli.js";
 import { flush, note, verify } from "../src/index.js";
 import { Recorder, configure, getRecorder } from "../src/runtime.js";
@@ -249,6 +249,71 @@ describe("BLOCKED chains", () => {
     expect((await cli("repair"))[0]).toBe(0);
     const f = await flush();
     expect(f.errors).toEqual({});
+    expect((await verify()).ok).toBe(true);
+  });
+});
+
+describe("records more than 7 days old (spec §3.1, §9 MAX_RECORD_AGE, issue #82)", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("are set aside once with a signed note that marks the gap, and newer records ship", async () => {
+    note("a", {});
+    note("b", {});
+    // Signed into the project's chain, then the witness could not be reached.
+    ctx.service.failAlways = [503, { error: { code: "unavailable", message: "unreachable" } }];
+    await flush();
+    ctx.service.failAlways = null;
+    expect(rec().state.outboxSize()).toBe(2);
+    // The machine was suspended or offline for 8 days: its clock and the witness's both read 8 days later.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 8 * 86_400_000);
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (s: string) => warned.push(s);
+    let f;
+    try {
+      f = await flush();
+    } finally {
+      console.warn = warn;
+    }
+    expect(f.errors).toEqual({});
+    expect(f.left).toBe(0);
+    expect(recordCalls()).toBe(3); // unreachable once, the refused batch once, then the note: no retry loop
+    const [[, , held]] = rec().state.heldSegments();
+    expect(held.map((x) => x.envelope.name)).toEqual(["a", "b"]);
+    const last = rec().state.readAll(chain()).at(-1)!;
+    expect(last.envelope.name).toBe("signafaide.repair");
+    expect((last as any).receipt).toBeDefined();
+    expect(last.content).toMatchObject({ code: "too_old", records: 2, from_seq: 1 });
+    expect(last.key_id).toBe(held[0].key_id); // being late is no key problem: the key stays
+    const lines = warned.filter((w) => w.includes("too_old"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/2 records from seq 1 .* more than 7 days old .* kept on this machine/);
+    note("c", {});
+    expect((await flush()).shipped).toBe(1);
+    const v = await verify();
+    expect(v.ok, String(v)).toBe(true);
+    expect(v.after.join("\n")).toMatch(/held aside by `signafaide repair`: 2 records in 1 segment/);
+    expect(rec().state.blocked()).toEqual({});
+  });
+
+  it("while this machine's clock disagrees: blocked, nothing sent again by itself, repair keeps the key", async () => {
+    note("a", {});
+    ctx.service.clockAheadMs = 8 * 86_400_000; // the witness's clock is 8 days ahead of this machine's
+    const e = Object.values((await flush()).errors)[0];
+    expect(e.code).toBe("too_old");
+    expect(e.message).toMatch(/one of the two clocks.*signafaide repair --agent claims-project/s);
+    expect(rec().state.heldSegments()).toEqual([]);
+    const calls = recordCalls();
+    await rec().flush(10_000, "bg");
+    expect(recordCalls()).toBe(calls);
+    expect(rec().diagnose().map((b) => b.code)).toEqual(["too_old"]);
+    expect((await cli("status"))[0]).toBe(1);
+    const before = rec().state.loadKey("claims-project").keyId;
+    ctx.service.clockAheadMs = 0;
+    expect((await cli("repair"))[0]).toBe(0);
+    expect(rec().state.loadKey("claims-project").keyId).toBe(before);
+    expect((await flush()).errors).toEqual({});
     expect((await verify()).ok).toBe(true);
   });
 });

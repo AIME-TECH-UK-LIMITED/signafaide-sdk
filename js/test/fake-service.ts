@@ -78,6 +78,8 @@ export class FakeService {
   listResetSeq = 0;
   projects = new Map<string, any>();
   calls: string[] = [];
+  /** Milliseconds the service's clock is ahead of this machine's, for the 7-day rule (§9). */
+  clockAheadMs = 0;
   registrations: any[] = [];
   clientIds: (string | undefined)[] = []; // X-Signafaide-Client of every request
   events: string[] = [];
@@ -509,11 +511,20 @@ export class FakeService {
           "bad_signature",
           `key ${r.key_id} was retired or revoked at ${key.valid_to}; it cannot add records.`,
         );
-      if (Date.parse(env.time) > Date.now() + 300_000)
+      // §3.1, §9 MAX_RECORD_AGE: a new record more than 7 days before the service's clock.
+      const server = Date.now() + this.clockAheadMs;
+      if (Date.parse(env.time) < server - 7 * 86_400_000)
+        return err(
+          400,
+          "too_old",
+          `agent '${env.agent}' seq ${env.seq} has time ${env.time}, more than 7 days before the service received it (${new Date(server).toISOString()}); the service never takes a record that old.`,
+          { record: { agent: env.agent, seq: env.seq, time: env.time, server_time: new Date(server).toISOString() } },
+        );
+      if (Date.parse(env.time) > server + 300_000)
         return err(
           400,
           "invalid_record",
-          `time ${env.time} is more than 300 s ahead of the service clock (${now()}); check the client clock.`,
+          `time ${env.time} is more than 300 s ahead of the service clock (${new Date(server).toISOString()}); check the client clock.`,
         );
       if (env.time < key.valid_from)
         return err(
@@ -566,7 +577,7 @@ export class FakeService {
         prev: prj.batches.at(-1)?.batch_hash ?? null,
         root: merkleRoot(hashes),
         size: hashes.length,
-        server_time: now(),
+        server_time: new Date(Date.now() + this.clockAheadMs).toISOString(),
         drand: null,
       };
       const bh = hashJson(batch);

@@ -39,6 +39,7 @@ NON_RETRYABLE = frozenset(
         "invalid_record",
         "content_mismatch",
         "chain_conflict",
+        "too_old",
         "unknown_agent",
         "key_mismatch",
         "bad_response",

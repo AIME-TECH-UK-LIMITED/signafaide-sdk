@@ -261,7 +261,7 @@ def cmd_status(a: argparse.Namespace) -> int:
         )
     for h in s["held"]:
         print(
-            f"held: {h['chain']}: {plural(h['records'], 'record')} set aside by `signafaide repair` in {h['file']} (kept, verifiable locally, not co-signed)"
+            f"held: {h['chain']}: {plural(h['records'], 'record')} set aside in {h['file']} by `signafaide repair`, or by the SDK when the witness refused them as more than 7 days old (kept, verifiable locally, not co-signed; a signafaide.repair note marks the gap)"
         )
     print(
         f"outbox: {plural(s['outbox'], 'record')} waiting"

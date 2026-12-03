@@ -145,7 +145,7 @@ export async function statusLines(rec: Recorder): Promise<string[]> {
   }
   for (const h of s.held)
     lines.push(
-      `held: ${h.chain}: ${plural(h.records, "record")} set aside by \`signafaide repair\` in ${h.file} (kept, verifiable locally, not co-signed)`,
+      `held: ${h.chain}: ${plural(h.records, "record")} set aside in ${h.file} by \`signafaide repair\`, or by the SDK when the witness refused them as more than 7 days old (kept, verifiable locally, not co-signed; a signafaide.repair note marks the gap)`,
     );
   lines.push(
     `outbox: ${plural(s.outbox, "record")} waiting` + (s.outbox && !blocked.length ? "; run `signafaide flush`" : ""),

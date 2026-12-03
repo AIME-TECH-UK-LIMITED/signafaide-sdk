@@ -438,3 +438,62 @@ def test_default_witness_is_the_hosted_service():
     assert DEFAULT_URL == "https://api.signafaide.co.uk"
     host = DEFAULT_URL.split("://")[1].split("/")[0]
     assert host != "localhost" and not host.startswith("127.")
+
+
+# --- records more than 7 days old (spec §3.1, §9 MAX_RECORD_AGE, issue #82) -------------------
+
+
+def _clock_jumps(monkeypatch, service, days: int):
+    """This machine and the witness are both *days* later now: an agent whose machine was
+    suspended or offline that long, with records it wrote before still unsent."""
+    t = lambda: iso(datetime.now(timezone.utc) + timedelta(days=days))  # noqa: E731
+    monkeypatch.setattr(runtime, "now", t)
+    monkeypatch.setattr(signafaide.state, "now", t)
+    service.clock_ahead_s = days * 86_400
+
+
+def test_records_more_than_7_days_old_are_set_aside_once_and_newer_records_ship(recorder, service, caplog, monkeypatch):
+    signafaide.note("a", {})
+    signafaide.note("b", {})
+    _clock_jumps(monkeypatch, service, 8)
+    caplog.set_level("WARNING", logger="signafaide")
+    r = recorder.flush()
+    # The witness refused them (too_old); they were kept, the gap's note shipped, nothing is left.
+    assert r["errors"] == {} and r["left"] == 0, r
+    assert record_calls(service) == 2  # the refused batch once, then the note: no retry loop
+    (held,) = recorder.state.held_segments()
+    assert [x["envelope"]["name"] for x in held[2]] == ["a", "b"]
+    last = records(recorder)[-1]
+    assert last["envelope"]["name"] == "signafaide.repair" and "receipt" in last
+    assert last["content"]["code"] == "too_old" and last["content"]["records"] == 2
+    assert last["content"]["from_seq"] == 1 and last["envelope"]["seq"] == 1
+    warn = [m for m in caplog.messages if "too_old" in m]
+    assert len(warn) == 1 and "more than 7 days old" in warn[0] and "kept on this machine" in warn[0], caplog.messages
+    # Same key: being late is no key problem.
+    assert last["key_id"] == held[2][0]["key_id"]
+    # Newer records ship after the gap, and everything still verifies locally.
+    signafaide.note("c", {})
+    assert recorder.flush()["shipped"] == 1
+    rep = signafaide.verify()
+    assert rep.ok, str(rep)
+    assert any("held aside by `signafaide repair`: 2 records in 1 segment" in x for x in rep.after)
+    assert recorder.state.blocked() == {}
+
+
+def test_too_old_while_this_clock_disagrees_blocks_without_retrying(recorder, service, capsys):
+    signafaide.note("a", {})
+    service.clock_ahead_s = 8 * 86_400  # the witness's clock is 8 days ahead of this machine's
+    (e,) = recorder.flush()["errors"].values()
+    assert e.code == "too_old" and "one of the two clocks" in str(e) and "signafaide repair --agent claims-project" in str(e)
+    assert recorder.state.held_segments() == []
+    calls = record_calls(service)
+    recorder.flush(background=True)  # the background sender: the chain stays blocked, nothing is sent
+    assert record_calls(service) == calls
+    assert [b["code"] for b in recorder.diagnose()] == ["too_old"]
+    assert main(["status"]) == 1 and "BLOCKED" in capsys.readouterr().out
+    key_before = recorder.key("claims-project").key_id
+    service.clock_ahead_s = 0
+    assert main(["repair"]) == 0
+    assert recorder.key("claims-project").key_id == key_before  # too old: no new key
+    assert recorder.flush()["errors"] == {}
+    assert signafaide.verify().ok
