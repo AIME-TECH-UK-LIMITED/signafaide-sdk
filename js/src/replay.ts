@@ -100,6 +100,7 @@ export async function verifyChain(rec: Recorder, chain: string, keys?: string | 
     public_key: k.public_key,
     valid_from: null,
     valid_to: k.retired,
+    ...(k.pq_public_key ? { pq_public_key: k.pq_public_key } : {}),
   }));
   const heads = Object.fromEntries(Object.entries(st.chainHeads()).filter(([c]) => c === chain));
   const base = rec.state.chainBase(chain);

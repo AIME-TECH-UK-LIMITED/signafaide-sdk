@@ -19,6 +19,12 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
 }
 
+/// An optional field that, when present, must hold a value of its type (`null` is an error), so
+/// that presence can be judged: `"batches": []` is present, unlike a missing `batches`.
+fn some<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 /// Parse a JSON value into a strict protocol type.
 pub fn from_value<T: DeserializeOwned>(v: &Value) -> Result<T> {
     T::deserialize(v).map_err(|e| Error::new(e.to_string()))
@@ -384,6 +390,49 @@ pub struct KeyEntry {
     pub valid_from: String,
     #[serde(deserialize_with = "required")]
     pub valid_to: Option<String>,
+    /// The ML-DSA-65 half of a hybrid service key (§5, 1.2). Never read or written in a key entry
+    /// itself (an entry never gains fields, §5): it comes from the document's `pq_keys` (or a pack's
+    /// `service_pq_keys`), attached with `attach_pq_keys`.
+    #[serde(skip)]
+    pub pq_public_key: Option<String>,
+}
+
+/// One entry of a keys document's `pq_keys` (§5, 1.2): the ML-DSA-65 public key of the hybrid
+/// service key `key_id`, listed with that key from its first listing and never changed.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PqKey {
+    pub key_id: String,
+    pub pq_public_key: String,
+}
+
+/// Attach `pq_keys` to the service keys they name. Each names a key of `keys`, once, and holds a
+/// well-formed ML-DSA-65 public key; otherwise the document is malformed.
+pub fn attach_pq_keys(keys: &mut [KeyEntry], pq_keys: &[PqKey]) -> Result<()> {
+    for p in pq_keys {
+        crate::sign::parse_pq_public_key(&p.pq_public_key)
+            .map_err(|e| Error::new(format!("pq key {}: {e}", p.key_id)))?;
+        let Some(k) = keys.iter_mut().find(|k| k.key_id == p.key_id) else {
+            bail!("pq key {} names no service key", p.key_id);
+        };
+        if k.pq_public_key.is_some() {
+            bail!("pq key {} is listed twice", p.key_id);
+        }
+        k.pq_public_key = Some(p.pq_public_key.clone());
+    }
+    Ok(())
+}
+
+/// The `pq_keys` of a key list, in key order (empty when every key is classical).
+pub fn pq_keys_of(keys: &[KeyEntry]) -> Vec<PqKey> {
+    keys.iter()
+        .filter_map(|k| {
+            k.pq_public_key.as_ref().map(|p| PqKey {
+                key_id: k.key_id.clone(),
+                pq_public_key: p.clone(),
+            })
+        })
+        .collect()
 }
 
 impl KeyEntry {
@@ -408,6 +457,9 @@ struct KeyCommit<'a> {
     key_id: &'a str,
     public_key: &'a str,
     valid_from: &'a str,
+    /// Only for a hybrid key (1.2), so a classical key history hashes exactly as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pq_public_key: Option<&'a str>,
 }
 
 /// `keys_hash` (§4): sha256(JCS(list)) over the service keys whose `valid_from` is at or
@@ -421,6 +473,7 @@ pub fn service_keys_hash(keys: &[KeyEntry], created_ms: i64) -> Result<Hash> {
             key_id: &k.key_id,
             public_key: &k.public_key,
             valid_from: &k.valid_from,
+            pq_public_key: k.pq_public_key.as_deref(),
         })
         .collect();
     list.sort_by(|a, b| (a.valid_from, a.key_id).cmp(&(b.valid_from, b.key_id)));
@@ -436,6 +489,10 @@ pub struct KeysDocument {
     /// a document without revocations is unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revoked: Vec<RevokedKey>,
+    /// The ML-DSA-65 halves of hybrid keys (§5, 1.2), a sibling of `keys` so that a key entry
+    /// never gains a field. Absent when every key is classical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pq_keys: Vec<PqKey>,
 }
 
 /// A revoked service key (§5, 1.1). Only `key_id` is needed; `revoked_at` and `reason` are for
@@ -459,10 +516,16 @@ pub struct AgentKey {
     pub valid_from: String,
     #[serde(deserialize_with = "required")]
     pub valid_to: Option<String>,
+    /// The ML-DSA-65 half of a hybrid agent key (1.2); absent for a classical key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key: Option<String>,
 }
 
 impl AgentKey {
     pub fn validate(&self) -> Result<()> {
+        if let Some(pq) = &self.pq_public_key {
+            crate::sign::parse_pq_public_key(pq).map_err(|e| Error::new(format!("agent key {}: {e}", self.key_id)))?;
+        }
         validate_window(&self.valid_from, self.valid_to.as_deref())
             .map_err(|e| Error::new(format!("agent key {}: {e}", self.key_id)))
     }
@@ -478,6 +541,10 @@ pub struct Registration {
     pub agent: String,
     pub public_key: String,
     pub valid_from: String,
+    /// The ML-DSA-65 half of a hybrid key (§2.4, 1.2); absent for a classical key, whose
+    /// registration hashes exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key: Option<String>,
 }
 
 impl Registration {
@@ -498,8 +565,11 @@ pub struct AgentKeyEntry {
     #[serde(deserialize_with = "required")]
     pub valid_to: Option<String>,
     /// The key's own signature (domain `agent_key`) over
-    /// `sha256(JCS({agent, key_id, public_key, valid_from, valid_to}))`.
+    /// `sha256(JCS({agent, key_id, public_key, valid_from, valid_to, pq_public_key?}))`.
     pub sig: String,
+    /// The ML-DSA-65 half of a hybrid agent key (1.2); absent for a classical key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -509,6 +579,8 @@ struct AgentKeySigned<'a> {
     public_key: &'a str,
     valid_from: &'a str,
     valid_to: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pq_public_key: Option<&'a str>,
 }
 
 impl AgentKeyEntry {
@@ -520,6 +592,7 @@ impl AgentKeyEntry {
             public_key: &self.public_key,
             valid_from: &self.valid_from,
             valid_to: self.valid_to.as_deref(),
+            pq_public_key: self.pq_public_key.as_deref(),
         })
     }
 
@@ -533,12 +606,17 @@ impl AgentKeyEntry {
             bail!("key_id {} does not match its public key", self.key_id);
         }
         validate_window(&self.valid_from, self.valid_to.as_deref())?;
+        if let Some(pq) = &self.pq_public_key {
+            crate::sign::parse_pq_public_key(pq)?;
+        }
         crate::sign::verify(
             &self.public_key,
+            self.pq_public_key.as_deref(),
             crate::sign::Domain::AgentKey,
             &self.signed_hash()?,
             &self.sig,
         )
+        .map(|_| ())
         .map_err(|_| {
             Error::new(format!(
                 "the self-signature of key {} for {} does not verify",
@@ -549,6 +627,8 @@ impl AgentKeyEntry {
 }
 
 pub const AGENT_KEYS_FORMAT: &str = "signafaide-agent-keys/1";
+/// The manifest format a client writes when any of its keys is hybrid (1.2); readers take both.
+pub const AGENT_KEYS_FORMAT_2: &str = "signafaide-agent-keys/2";
 
 /// The name of the note a new instance writes first when it continues a chain its disk does not
 /// hold (§8): records an earlier instance wrote but had not sent are not in the chain.
@@ -611,6 +691,13 @@ pub struct PackAnchor {
 
 pub const PACK_FORMAT: &str = "signafaide-pack/1";
 
+/// 1.2: a `/2` pack's shared `batches` or `receipt_heads` entries by the hash of their batch or head.
+pub type Shared<'a> = BTreeMap<String, &'a Value>;
+/// The pack format when any key in the pack is hybrid (1.2): the service has `service_pq_keys`, or
+/// an agent key has `pq_public_key`. A reader of 1.2 takes both; a reader before 1.2 refuses `/2`
+/// by its format rather than by an unknown field.
+pub const PACK_FORMAT_2: &str = "signafaide-pack/2";
+
 /// §7 the export filter a pack was made with. `agents` null means every agent of the project.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields)]
@@ -637,10 +724,22 @@ pub struct Pack {
     pub project_name: Option<String>,
     pub env: Env,
     pub service_keys: Vec<KeyEntry>,
+    /// The ML-DSA-65 halves of the hybrid keys among `service_keys` (1.2, as a keys document's
+    /// `pq_keys`, §5). Only in a `signafaide-pack/2`.
+    #[serde(default, deserialize_with = "some", skip_serializing_if = "Option::is_none")]
+    pub service_pq_keys: Option<Vec<PqKey>>,
     pub agent_keys: Vec<AgentKey>,
     pub filter: PackFilter,
     /// The newest signed head of each exported agent at export time.
     pub heads: Vec<SignedHead>,
+    /// 1.2: in a `signafaide-pack/2`, each batch its receipts name, `{batch, batch_sig}`, once; a
+    /// receipt refers to it by its `batch_hash` (§7). Never in a `/1`.
+    #[serde(default, deserialize_with = "some", skip_serializing_if = "Option::is_none")]
+    pub batches: Option<Vec<Value>>,
+    /// 1.2: in a `signafaide-pack/2`, each signed head its receipts name, `{head, head_sig}`,
+    /// once; a receipt refers to it by `head_hash` (§7). Never in a `/1`.
+    #[serde(default, deserialize_with = "some", skip_serializing_if = "Option::is_none")]
+    pub receipt_heads: Option<Vec<Value>>,
     pub records: Vec<Value>,
     pub anchors: Vec<Value>,
     /// The signed rule set versions (§10) the records name or that were in force meanwhile (§7),
@@ -654,6 +753,71 @@ pub struct Pack {
     pub local_rules: Option<Vec<Value>>,
     /// The service's signature (domain `export`) over the export statement (§7).
     pub export_sig: String,
+}
+
+/// 1.2 (§7): writes a `signafaide-pack/2`'s receipts in their shared form. Each receipt's `batch`
+/// and `batch_sig` move to the pack's `batches`, and its `head` and `head_sig` to `receipt_heads`
+/// (the receipt keeps `batch_hash` and gains `head_hash`), each entry once, in order of the first
+/// record that names it. Leaves a `/1` pack untouched. The export statement does not change. Two
+/// receipts that give one batch or head different signatures are an error.
+pub fn compact_pack(pack: &mut Value) -> Result<()> {
+    if pack.get("format").and_then(Value::as_str) != Some(PACK_FORMAT_2) {
+        return Ok(());
+    }
+    let mut batches: Vec<Value> = Vec::new();
+    let mut heads: Vec<Value> = Vec::new();
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    let records = pack
+        .get_mut("records")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| Error::new("a pack has records"))?;
+    for r in records.iter_mut() {
+        let rc = r
+            .get_mut("receipt")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| Error::new("a record has no receipt"))?;
+        for (item, sig, list, hash_field) in [
+            ("batch", "batch_sig", &mut batches, None),
+            ("head", "head_sig", &mut heads, Some("head_hash")),
+        ] {
+            let (Some(v), Some(s)) = (rc.remove(item), rc.remove(sig)) else {
+                bail!("a receipt has no {item} or {sig}");
+            };
+            let h = hash_json(&v)?.to_string();
+            let key = format!("{item}:{h}");
+            match seen.get(&key) {
+                Some(prev) if prev.as_str() != s.as_str().unwrap_or_default() => {
+                    bail!("two receipts give the {item} {h} different signatures")
+                }
+                Some(_) => {}
+                None => {
+                    seen.insert(key, s.as_str().unwrap_or_default().to_string());
+                    let mut e = serde_json::Map::new();
+                    e.insert(item.into(), v);
+                    e.insert(sig.into(), s);
+                    list.push(Value::Object(e));
+                }
+            }
+            if let Some(f) = hash_field {
+                rc.insert(f.into(), Value::String(h));
+            }
+        }
+    }
+    pack["batches"] = Value::Array(batches);
+    pack["receipt_heads"] = Value::Array(heads);
+    Ok(())
+}
+
+/// The records of a pack with full receipts (§3.4), for a reader that shows them rather than
+/// verifies them: a `/2` pack's shared batches and heads put back into each receipt. A record
+/// whose receipt cannot be completed is kept as it is (the verifier reports it, check 1).
+pub fn pack_records_full(pack: &Value) -> Result<Vec<Value>> {
+    let p: Pack = from_value(pack)?;
+    Ok(p.full_records()?
+        .into_iter()
+        .zip(&p.records)
+        .map(|(full, raw)| full.unwrap_or_else(|_| raw.clone()))
+        .collect())
 }
 
 /// §7 the export statement the service signs: what was exported, when, and which records.
@@ -719,6 +883,93 @@ impl Pack {
         })
     }
 
+    /// 1.2: the shared `batches` and `receipt_heads` of a `signafaide-pack/2`, by the hash of their
+    /// `batch` and `head`. Each entry is exactly `{batch, batch_sig}` or `{head, head_sig}` and held
+    /// once; otherwise the pack is malformed (§7). An entry no receipt names is not used.
+    pub fn shared(&self) -> Result<(Shared<'_>, Shared<'_>)> {
+        fn index<'a>(list: &'a [Value], name: &str, item: &str, sig: &str) -> Result<Shared<'a>> {
+            let mut out = BTreeMap::new();
+            for e in list {
+                let ok = e
+                    .as_object()
+                    .is_some_and(|o| o.len() == 2 && o.contains_key(item) && o.get(sig).is_some_and(Value::is_string));
+                if !ok {
+                    bail!("a {name} entry is {{{item}, {sig}}}");
+                }
+                let h = hash_json(&e[item])
+                    .map_err(|e| Error::new(format!("a {name} entry cannot be read: {e}")))?
+                    .to_string();
+                if out.insert(h, e).is_some() {
+                    bail!("{name} holds the same {item} twice");
+                }
+            }
+            Ok(out)
+        }
+        Ok((
+            index(
+                self.batches.as_deref().unwrap_or_default(),
+                "batches",
+                "batch",
+                "batch_sig",
+            )?,
+            index(
+                self.receipt_heads.as_deref().unwrap_or_default(),
+                "receipt_heads",
+                "head",
+                "head_sig",
+            )?,
+        ))
+    }
+
+    /// The pack's records with full receipts (§3.4): a `/1` pack's as they are; in a `/2` pack each
+    /// receipt's `batch_hash` and `head_hash` replaced by the shared entries they name (§7). A
+    /// receipt that names no entry, or that holds a batch or head itself, is an error of that
+    /// record only (check 1).
+    pub fn full_records(&self) -> Result<Vec<Result<Value>>> {
+        let (batches, heads) = self.shared()?;
+        Ok(self
+            .records
+            .iter()
+            .map(|raw| {
+                if self.format != PACK_FORMAT_2 {
+                    return Ok(raw.clone());
+                }
+                let mut rec = raw.clone();
+                let Some(rc) = rec.get_mut("receipt").and_then(Value::as_object_mut) else {
+                    return Ok(rec);
+                };
+                for k in ["batch", "batch_sig", "head", "head_sig"] {
+                    if rc.contains_key(k) {
+                        bail!("a {PACK_FORMAT_2} receipt names its batch and head by hash and holds no {k}");
+                    }
+                }
+                let bh = rc.get("batch_hash").and_then(Value::as_str).unwrap_or_default();
+                let b = batches
+                    .get(bh)
+                    .ok_or_else(|| Error::new(format!("receipt.batch_hash '{bh}' names no entry of batches")))?;
+                let hh = match rc.remove("head_hash") {
+                    Some(Value::String(s)) => s,
+                    _ => bail!("receipt.head_hash is missing"),
+                };
+                let h = heads
+                    .get(&hh)
+                    .ok_or_else(|| Error::new(format!("receipt.head_hash '{hh}' names no entry of receipt_heads")))?;
+                rc.insert("batch".into(), b["batch"].clone());
+                rc.insert("batch_sig".into(), b["batch_sig"].clone());
+                rc.insert("head".into(), h["head"].clone());
+                rc.insert("head_sig".into(), h["head_sig"].clone());
+                Ok(rec)
+            })
+            .collect())
+    }
+
+    /// The pack's own service keys with their ML-DSA-65 halves attached.
+    pub fn service_keys_with_pq(&self) -> Result<Vec<KeyEntry>> {
+        let mut keys = self.service_keys.clone();
+        attach_pq_keys(&mut keys, self.service_pq_keys.as_deref().unwrap_or_default())?;
+        Ok(keys)
+    }
+
     /// Pack-level rules beyond the field types.
     pub fn validate(&self) -> Result<()> {
         if !valid_project_id(&self.project) {
@@ -736,6 +987,20 @@ impl Pack {
         for k in &self.agent_keys {
             k.validate()?;
         }
+        // Judged by presence, as every reader does: an empty `service_pq_keys` is malformed in either
+        // format, and a `/1` pack has none of the 1.2 lists at all, not even empty (§7).
+        if self.service_pq_keys.as_ref().is_some_and(Vec::is_empty) {
+            bail!("service_pq_keys must be a list of entries when present");
+        }
+        let hybrid = self.service_pq_keys.is_some() || self.agent_keys.iter().any(|k| k.pq_public_key.is_some());
+        if hybrid && self.format == PACK_FORMAT {
+            bail!("a {PACK_FORMAT} pack holds no ML-DSA-65 keys ({PACK_FORMAT_2} does)");
+        }
+        if self.format == PACK_FORMAT && (self.batches.is_some() || self.receipt_heads.is_some()) {
+            bail!("a {PACK_FORMAT} pack has no batches or receipt_heads (its receipts hold them)");
+        }
+        self.shared()?;
+        self.service_keys_with_pq()?;
         for (name, t) in [("from", &self.filter.from), ("to", &self.filter.to)] {
             if let Some(t) = t {
                 time::parse(t).map_err(|e| Error::new(format!("filter.{name}: {e}")))?;

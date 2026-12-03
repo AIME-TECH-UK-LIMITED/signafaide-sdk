@@ -8,6 +8,13 @@ export default defineConfig({
   format: ["esm"],
   dts: { entry: { index: "src/mcp.ts" } },
   target: "node20",
-  external: ["@modelcontextprotocol/server", "zod", "@noble/curves", "@noble/ed25519", "@noble/hashes"],
+  external: [
+    "@modelcontextprotocol/server",
+    "zod",
+    "@noble/curves",
+    "@noble/ed25519",
+    "@noble/hashes",
+    "@noble/post-quantum",
+  ],
   clean: true,
 });

@@ -211,7 +211,7 @@ describe("signafaide gateway (built command line)", () => {
         agents: path.join(dir, "agent-keys.json"),
       };
       fs.writeFileSync(files.pack, JSON.stringify(pack));
-      fs.writeFileSync(files.keys, JSON.stringify({ keys: [ctx.service.keyDoc] }));
+      fs.writeFileSync(files.keys, JSON.stringify(ctx.service.keysDocument()));
       fs.writeFileSync(files.agents, JSON.stringify(rec.state.exportAgentKeys()));
       const line = "coverage: support-bot: all 7 declared tools are recorded";
       const args = [files.pack, "--keys", files.keys, "--agent-keys", files.agents, "--offline"];
@@ -220,7 +220,7 @@ describe("signafaide gateway (built command line)", () => {
       // The same inputs as the other two get: the pack, the service keys and the agent keys, offline.
       const ts = verifyPack(
         parseJson(fs.readFileSync(files.pack, "utf8")),
-        parseServiceKeys({ keys: [ctx.service.keyDoc] }),
+        parseServiceKeys(ctx.service.keysDocument()),
         { agentKeys: parseAgentKeys(rec.state.exportAgentKeys()), drand: await loadDrandVerifier() },
       );
       expect(ts.ok, String(ts)).toBe(true);

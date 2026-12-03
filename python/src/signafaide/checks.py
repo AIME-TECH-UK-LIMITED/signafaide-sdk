@@ -694,7 +694,7 @@ def key_problem(
     if not _key_active(key, at):
         return "not_active"
     try:
-        ok = isinstance(sig, str) and verify_sig(key.get("public_key", ""), domain, h, sig)
+        ok = isinstance(sig, str) and verify_sig(key.get("public_key", ""), domain, h, sig, key.get("pq_public_key"))
     except (ValueError, TypeError):
         ok = False
     return None if ok else "signature"

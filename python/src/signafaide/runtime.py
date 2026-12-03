@@ -160,6 +160,7 @@ class Recorder:
             atexit.register(shutil.rmtree, home, True)
         self.state = State.discover(home)
         self.state.key_provider = key_provider
+        self.state.on_classical_key = self._classical_key
         #: Also keep the newest signed heads in this file (default ``SIGNAFAIDE_HEAD_FILE``): a path
         #: on a persistent volume or mounted bucket, so an ephemeral container's heads outlive it.
         self.state.head_file = head_file or os.environ.get("SIGNAFAIDE_HEAD_FILE") or None
@@ -313,6 +314,13 @@ class Recorder:
         c = Client(self.url, api_key or self.api_key, timeout=timeout, client_id=self.client_id())
         c.timeout_label = label
         return c
+
+    def _classical_key(self, agent: str, scope: str, key: "SigningKey", given: bool) -> None:
+        """A classical-only agent key was loaded (spec 1.2): one line, once per process, unless this
+        recorder is quiet. The CLI's recorder is quiet for everything else but says this."""
+        if self.quiet and self.via != "cli":
+            return
+        tell_classical_key(agent, scope, key.key_id, given)
 
     def agent(self) -> str:
         """The coding agent stored when the project was set up (``init``, ``agent setup``). Never
@@ -1127,10 +1135,15 @@ class Recorder:
             if not print_only:
                 self.state.learn_project(api_key, project, key_env)
         key, doc = self.state.new_key_file(agent)
-        reg = registration(project, key_env, agent, doc["public_key"], doc["created"])
+        reg = registration(project, key_env, agent, doc["public_key"], doc["created"], doc.get("pq_public_key"))
         try:
             resp = self.client(api_key=api_key).register_agent(
-                agent, doc["public_key"], doc["created"], key.sign("register", hash_json(reg)), None
+                agent,
+                doc["public_key"],
+                doc["created"],
+                key.sign("register", hash_json(reg)),
+                None,
+                doc.get("pq_public_key"),
             )
         except SignafaideError as e:
             if e.code == "bad_signature":
@@ -1164,12 +1177,13 @@ class Recorder:
         now_ = now()
         floor = (datetime.now(timezone.utc) - KEY_MAX_AGE).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         valid_from = min(max(self.state.key_created(agent, scope) or now_, floor), now_)
-        reg = registration(project, env, agent, b64url(k.public_key), valid_from)
+        pq = b64url(k.pq_public_key) if k.pq_public_key is not None else None
+        reg = registration(project, env, agent, b64url(k.public_key), valid_from, pq)
         h = hash_json(reg)
         retired = self.state.retired_keys(agent, scope)
         rotation = {"key_id": retired[0][0].key_id, "sig": retired[0][0].sign("rotate", h)} if retired else None
         try:
-            resp = client.register_agent(agent, reg["public_key"], valid_from, k.sign("register", h), rotation)
+            resp = client.register_agent(agent, reg["public_key"], valid_from, k.sign("register", h), rotation, pq)
         except SignafaideError as e:
             if e.permanent:
                 raise self._explain(e, f"{project}/{env}/{agent}", k.key_id, k.key_id) from None
@@ -1543,6 +1557,38 @@ def _env_of(key: Optional[str]) -> Optional[str]:
 
 _default: Optional[Recorder] = None
 _default_lock = threading.Lock()
+
+#: Spec 1.2: the classical-key line is said once per process (``classical_key_line``).
+_told_classical = False
+_told_classical_lock = threading.Lock()
+
+
+def classical_key_line(agent: str, scope: str, key_id: str, given: bool) -> str:
+    """The one line for a classical-only agent key (Ed25519, made before 1.2): it is classical, and
+    `signafaide keys rotate` makes it hybrid."""
+    rotate = f"signafaide keys rotate --agent {agent} --env {'live' if scope == 'live' else 'test'}"
+    if given:
+        return (
+            f"signafaide: agent {agent}'s key {key_id} ({agent_key_env_name(agent, scope)}) is classical (Ed25519 only); "
+            f"to make it hybrid (Ed25519 + ML-DSA-65), run `{rotate}` where its key file is and store the new key in your secret store"
+        )
+    return (
+        f"signafaide: agent {agent}'s key {key_id} is classical (Ed25519 only); "
+        f"run `{rotate}` to make it hybrid (Ed25519 + ML-DSA-65)"
+    )
+
+
+def tell_classical_key(agent: str, scope: str, key_id: str, given: bool) -> None:
+    """Print the classical-key line on stderr, the first time in this process only; never raises."""
+    global _told_classical
+    try:
+        with _told_classical_lock:
+            if _told_classical:
+                return
+            _told_classical = True
+        print(classical_key_line(agent, scope, key_id, given), file=sys.stderr)
+    except Exception:
+        pass
 
 
 def get() -> Recorder:

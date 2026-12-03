@@ -15,6 +15,7 @@ from . import verify as run_verify
 from ._version import __version__
 from ._plural import plural
 from .http import SignafaideError
+from .crypto import MlDsaUnavailable
 from .state import StateError
 
 Handler = Callable[[argparse.Namespace], int]
@@ -394,7 +395,7 @@ def cmd_verify(a: argparse.Namespace) -> int:
             fail_on_pending_send=a.fail_on_pending_send,
             **kw,
         )
-    except (KeysRequired, SignafaideError, StateError, OSError, ValueError) as e:
+    except (KeysRequired, SignafaideError, StateError, MlDsaUnavailable, OSError, ValueError) as e:
         print(f"signafaide: {e}", file=sys.stderr)
         rec.event("verify")
         return 2
@@ -1064,7 +1065,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     try:
         return a.handler(a)
-    except (SignafaideError, StateError, OSError, ValueError) as e:
+    except (SignafaideError, StateError, MlDsaUnavailable, OSError, ValueError) as e:
         print(f"signafaide: {e}", file=sys.stderr)
         return 1
 

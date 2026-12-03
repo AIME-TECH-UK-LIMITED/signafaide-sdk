@@ -244,9 +244,18 @@ export class Client {
     validFrom: string,
     proof: string,
     rotation?: { key_id: string; sig: string },
+    pqPublicKey?: string,
   ): Promise<{ agent: string; key_id: string; retired?: { key_id: string; valid_to: string }[] }> {
+    // A hybrid key (1.2) also sends its `pq_public_key`; its proof (and a hybrid key's rotation) are hybrid.
     return this.request("POST", "/v1/agents", {
-      body: { name, public_key: publicKey, valid_from: validFrom, proof, ...(rotation ? { rotation } : {}) },
+      body: {
+        name,
+        public_key: publicKey,
+        valid_from: validFrom,
+        proof,
+        ...(pqPublicKey ? { pq_public_key: pqPublicKey } : {}),
+        ...(rotation ? { rotation } : {}),
+      },
     });
   }
 

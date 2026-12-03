@@ -36,7 +36,16 @@ describe("keys create", () => {
     const [code, out, err] = await cli("keys", "create", "--agent", "reconciler-0", "--env", "test", "--print");
     expect(code, err).toBe(0);
     const doc = JSON.parse(out);
-    expect(Object.keys(doc)).toEqual(["agent", "key_id", "public_key", "private_key", "created"]);
+    // Spec 1.2: a new key is hybrid, so its file also holds the ML-DSA-65 public key and seed.
+    expect(Object.keys(doc)).toEqual([
+      "agent",
+      "key_id",
+      "public_key",
+      "private_key",
+      "created",
+      "pq_public_key",
+      "pq_private_key",
+    ]);
     expect(doc.agent).toBe("reconciler-0");
     expect(err).toContain("SIGNAFAIDE_AGENT_KEY_RECONCILER_0");
     expect(ctx.service.registrations.length).toBe(before + 1);

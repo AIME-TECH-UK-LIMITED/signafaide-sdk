@@ -21,13 +21,24 @@ import {
   leafHash,
   merkleRoot,
   sha256Hex,
+  sigKind,
+  sigShapeOk,
   signedMessage,
   verifyInclusion,
   verifySig,
 } from "../src/crypto.js";
 import { assertPortableNumbers, canonicalize, parseJson } from "../src/jcs.js";
 import { MAX_NODES, MAX_PROOF_BYTES, base64Decode, blockAttestations, otsStatus, parseOts } from "../src/ots.js";
-import { AGENT_RE, clampTime, envelopeErrors, manifestEntry, validProjectId, validTime } from "../src/records.js";
+import {
+  AGENT_RE,
+  clampTime,
+  envelopeErrors,
+  manifestEntry,
+  manifestErrors,
+  registration,
+  validProjectId,
+  validTime,
+} from "../src/records.js";
 import { checkHeader, rootsFromVector } from "../src/timestamps.js";
 import { coverage, declaredName, toolNote, toolNoteName } from "../src/coverage.js";
 import {
@@ -62,8 +73,8 @@ function crossCheckJson(pinned: unknown, published: string): unknown {
 }
 
 /** verifyPack inputs for a vector entry (keys, agent_keys, trust_embedded_agent_keys, head, bitcoin). */
-function inputs(c: any, extra: PackOptions = {}): [any[], PackOptions] {
-  const keys = parseServiceKeys(c.keys ?? v.keys_document);
+function inputs(c: any, extra: PackOptions = {}): [any[] | null, PackOptions] {
+  const keys = c.trust_embedded_keys ? null : parseServiceKeys(c.keys ?? v.keys_document);
   const agentKeys = c.agent_keys === null ? null : parseAgentKeys(c.agent_keys ?? v.agent_keys_document);
   return [
     keys,
@@ -74,6 +85,7 @@ function inputs(c: any, extra: PackOptions = {}): [any[], PackOptions] {
       timestamps: c.bitcoin ? rootsFromVector(c.bitcoin) : null,
       byService: !!c.by_service,
       serviceKeysPlainHttp: !!c.service_keys_plain_http,
+      trustEmbeddedKeys: !!c.trust_embedded_keys,
       ...extra,
     },
   ];
@@ -310,6 +322,9 @@ describe.skipIf(!v)("spec/vectors.json", () => {
       expect(r.resultLine, c.name).toBe(c.expect.result_line);
       expect(Object.fromEntries(r.checks.map((x) => [x.id, x.value ?? x.status])), c.name).toEqual(c.expect.checks);
       if (c.expect.chain_note) expect(r.check("chain").detail, c.name).toContain(c.expect.chain_note);
+      // Spec 1.2: the signature kinds and their line, as the Rust and Python verifiers give them.
+      expect(JSON.parse(JSON.stringify(r.toJSON())).signatures, c.name).toEqual(c.expect.signatures);
+      expect(String(r).split("\n"), c.name).toContain(`signatures: ${c.expect.signatures_line}`);
       // Tool coverage (§7): the same object and the same lines as the Rust and Python verifiers.
       expect(JSON.parse(JSON.stringify(r.toJSON())).coverage, c.name).toEqual(c.expect.coverage);
       expect(r.coverageLines(), c.name).toEqual(c.expect.coverage_lines);
@@ -372,12 +387,63 @@ describe.skipIf(!v)("spec/vectors.json", () => {
   });
 
   it("tampered packs fail at the expected check", () => {
-    expect(v.tampered.length).toBe(59);
+    expect(v.tampered.length).toBe(82);
     for (const c of v.tampered) {
       const r = verifyPack(c.pack, ...inputs(c, { drand }));
       expect(r.firstFailed(), c.tamper).toBe(c.first_failed);
       expect(r.ok).toBe(false);
     }
+  });
+
+  it("spec 1.2: hybrid keys, signatures and the downgrade cases", () => {
+    const hy = v.hybrid;
+    const pubs: Record<string, [string, string]> = {};
+    for (const k of hy.keys) {
+      const sk = new SigningKey(hexToBytes(k.seed_hex), hexToBytes(k.pq_seed_hex));
+      expect(b64url(sk.publicKey)).toBe(k.public_key);
+      expect(sk.keyId).toBe(k.key_id);
+      // FIPS 204 key generation from the seed agrees with the Rust core's (and Python's).
+      expect(b64url(sk.pqPublicKey!), k.name).toBe(k.pq_public_key);
+      pubs[k.name] = [k.public_key, k.pq_public_key];
+      const sig = sk.sign("record", "00".repeat(32));
+      expect(sigKind(k.public_key, "record", "00".repeat(32), sig, k.pq_public_key)).toBe("hybrid");
+    }
+    for (const s of hy.signatures) {
+      const [pk, pq] = pubs[s.key]!;
+      expect(bytesToHex(signedMessage(s.domain, s.hash))).toBe(s.message_hex);
+      expect(sigKind(pk, s.domain, s.hash, s.sig, pq), s.domain).toBe("hybrid");
+      expect(sigShapeOk(s.sig)).toBe(true);
+    }
+    const inv = hy.invalid_signatures;
+    for (const c of inv.cases) {
+      const [pk, pq] = pubs[c.key]!;
+      expect(sigKind(pk, inv.domain, inv.hash, c.sig, c.pq_known ? pq : null), c.name).toBeNull();
+    }
+    const cl = hy.classical;
+    expect(sigKind(cl.public_key, cl.domain, cl.hash, cl.sig)).toBe("classical_only");
+    const reg = hy.registration.registration;
+    expect(registration(reg.project, reg.env, reg.agent, reg.public_key, reg.valid_from, reg.pq_public_key)).toEqual(
+      reg,
+    );
+    expect(hashJson(reg)).toBe(hy.registration.registration_hash);
+    expect(
+      sigKind(reg.public_key, "register", hy.registration.registration_hash, hy.registration.proof, reg.pq_public_key),
+    ).toBe("hybrid");
+    for (const name of ["agent_keys_document", "rotated_agent_keys_document"])
+      expect(manifestErrors(hy[name]), name).toEqual([]);
+    expect(manifestErrors({ ...hy.agent_keys_document, format: "signafaide-agent-keys/1" }).length).toBe(1);
+    const { pq_public_key: _drop, ...stripped } = hy.agent_keys_document.keys[0];
+    expect(manifestErrors({ format: "signafaide-agent-keys/2", keys: [stripped] }).length).toBe(1);
+    expect(parseServiceKeys(hy.keys_document)[0]!.pq_public_key).toBe(pubs.service![1]);
+    expect(() =>
+      parseServiceKeys({ ...hy.keys_document, pq_keys: [...hy.keys_document.pq_keys, ...hy.keys_document.pq_keys] }),
+    ).toThrow();
+    const kh = hy.keys_hash;
+    expect(serviceKeysHash(parseServiceKeys(kh.keys_document), Date.parse(kh.created))).toBe(kh.keys_hash);
+    // The pinned hybrid key whose published entry lost its ML-DSA-65 half: KEYS DIFFER.
+    const { pq_keys: _gone, ...lost } = hy.keys_document;
+    expect(crossCheckKeys(hy.keys_document, JSON.stringify(lost))).toHaveProperty("differ");
+    expect(crossCheckKeys(hy.keys_document, JSON.stringify(hy.keys_document))).toHaveProperty("newer");
   });
 
   it("an empty pack fails with no records", () => {

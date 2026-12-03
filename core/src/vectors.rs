@@ -42,6 +42,60 @@ pub fn other_key() -> Keypair {
     Keypair::from_seed(&seed(0x40))
 }
 
+/// Spec 1.2: a hybrid agent key, Ed25519 seed bytes 0x60..0x7f and ML-DSA-65 seed 0x80..0x9f.
+pub fn hybrid_agent_key() -> Keypair {
+    Keypair::from_seeds(&seed(0x60), &seed(0x80))
+}
+
+/// Spec 1.2: a hybrid service key, Ed25519 seed bytes 0xa0..0xbf and ML-DSA-65 seed 0xc0..0xdf.
+pub fn hybrid_service_key() -> Keypair {
+    Keypair::from_seeds(&seed(0xa0), &seed(0xc0))
+}
+
+/// The hybrid service key's entry, its ML-DSA-65 half attached (a keys document lists it in `pq_keys`).
+pub fn hybrid_service_key_entry() -> KeyEntry {
+    let k = hybrid_service_key();
+    KeyEntry {
+        key_id: k.key_id(),
+        public_key: k.public_key_b64(),
+        valid_from: SERVICE_KEY_FROM.into(),
+        valid_to: None,
+        pq_public_key: k.pq_public_key_b64(),
+    }
+}
+
+/// The keys document of a witness whose key is hybrid (§5, 1.2).
+pub fn hybrid_keys_document() -> Value {
+    let e = hybrid_service_key_entry();
+    json!(KeysDocument {
+        keys: vec![e.clone()],
+        revoked: vec![],
+        pq_keys: pq_keys_of(&[e]),
+    })
+}
+
+/// The customer's manifest when the agent's key is hybrid (`signafaide-agent-keys/2`).
+pub fn hybrid_agent_keys_document() -> AgentKeysDocument {
+    AgentKeysDocument {
+        format: AGENT_KEYS_FORMAT_2.into(),
+        keys: vec![agent_key_entry(AGENT, &hybrid_agent_key(), AGENT_KEY_FROM, None)],
+    }
+}
+
+/// When the rotated fixture's classical agent key was retired and its hybrid key began.
+pub const ROTATED_AT: &str = "2026-11-13T10:00:02.000Z";
+
+/// The manifest of the rotated fixture: the classical key until `ROTATED_AT`, then the hybrid one.
+pub fn rotated_agent_keys_document() -> AgentKeysDocument {
+    AgentKeysDocument {
+        format: AGENT_KEYS_FORMAT_2.into(),
+        keys: vec![
+            agent_key_entry(AGENT, &agent_key(), AGENT_KEY_FROM, Some(ROTATED_AT)),
+            agent_key_entry(AGENT, &hybrid_agent_key(), ROTATED_AT, None),
+        ],
+    }
+}
+
 /// drand quicknet round 33920212, published at 2026-11-13T10:00:00.000Z (the vectors' time).
 pub fn drand_vector_round() -> Drand {
     let signature = "b09e838e2d800efdb10a24554d8223c2c5103c5f6a7c87e6b37734487b1d1fd3191f99e64d2d0dc4fc00867118df261b";
@@ -71,6 +125,7 @@ pub fn service_key_entry() -> KeyEntry {
         public_key: k.public_key_b64(),
         valid_from: SERVICE_KEY_FROM.into(),
         valid_to: None,
+        pq_public_key: None,
     }
 }
 
@@ -83,6 +138,7 @@ pub fn agent_key_entry(agent: &str, k: &Keypair, valid_from: &str, valid_to: Opt
         valid_from: valid_from.into(),
         valid_to: valid_to.map(String::from),
         sig: String::new(),
+        pq_public_key: k.pq_public_key_b64(),
     };
     e.sig = k.sign(Domain::AgentKey, &e.signed_hash().unwrap());
     e
@@ -146,10 +202,15 @@ pub fn header_without_work_json(root: &[u8; 32]) -> Value {
 /// Sign a pack's export statement with the vectors' service key (§7): what the service does
 /// when it builds a pack, and what a holder of the pack cannot do.
 pub fn sign_export(pack: &mut Value) {
+    sign_export_with(pack, &service_key());
+}
+
+/// `sign_export` with another service key (the hybrid fixtures, 1.2).
+pub fn sign_export_with(pack: &mut Value, sk: &Keypair) {
     pack["export_sig"] = json!("");
     let p: Pack = from_value(pack).unwrap();
     let h = p.statement().unwrap().hash().unwrap();
-    pack["export_sig"] = json!(service_key().sign(Domain::Export, &h));
+    pack["export_sig"] = json!(sk.sign(Domain::Export, &h));
 }
 
 /// A proof with more attestations than `ots::MAX_NODES` allows (a memory bomb in miniature).
@@ -251,6 +312,11 @@ enum Build {
     InstanceStart,
     /// Seq 2 is an instance-stop note and seq 3 the next instance's start note: a clean restart.
     CleanRestart,
+    /// Spec 1.2: the agent and the service sign with hybrid keys (Ed25519 and ML-DSA-65).
+    Hybrid,
+    /// Spec 1.2: the service key is hybrid; the agent's classical key signs seq 1 to 3 and was
+    /// rotated at `ROTATED_AT` to a hybrid key, which signs seq 4.
+    Rotated,
 }
 
 pub struct Fixture {
@@ -342,7 +408,19 @@ fn build(mode: Build) -> Fixture {
 /// A pack of `contents`: the first three records in batch 1, the rest in batch 2. An outcome
 /// refers to the decision before it.
 fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
-    let (ak, sk) = (agent_key(), service_key());
+    let hybrid = matches!(mode, Build::Hybrid | Build::Rotated);
+    let sk = if hybrid { hybrid_service_key() } else { service_key() };
+    let sk_entry = if hybrid {
+        hybrid_service_key_entry()
+    } else {
+        service_key_entry()
+    };
+    let ak_for = |i: usize| match mode {
+        Build::Hybrid => hybrid_agent_key(),
+        Build::Rotated if i >= 3 => hybrid_agent_key(),
+        _ => agent_key(),
+    };
+    let ak = ak_for(0);
     let mut records: Vec<(SignedRecord, Hash)> = Vec::new();
     let mut prev = None;
     let mut decision: Option<Hash> = None;
@@ -382,6 +460,7 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
             envelope.prev = Some(sha256(b"forged prev"));
         }
         let hash = envelope.record_hash().unwrap();
+        let ak = ak_for(i);
         let sig = ak.sign(Domain::Record, &hash);
         records.push((
             SignedRecord {
@@ -495,7 +574,7 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
         root: tree.root(),
         size: batch_hashes.len() as u64,
         created: created.into(),
-        keys_hash: service_keys_hash(&[service_key_entry()], time::parse(created).unwrap()).unwrap(),
+        keys_hash: service_keys_hash(std::slice::from_ref(&sk_entry), time::parse(created).unwrap()).unwrap(),
         ots: String::new(),
         status: if confirmed {
             AnchorStatus::Confirmed
@@ -563,23 +642,34 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
     } else {
         vec![receipts.last().unwrap()]
     };
+    let agent_key_of = |a: &str, k: &Keypair, from: &str, to: Option<&str>| AgentKey {
+        agent: a.into(),
+        key_id: k.key_id(),
+        public_key: k.public_key_b64(),
+        valid_from: from.into(),
+        valid_to: to.map(String::from),
+        pq_public_key: k.pq_public_key_b64(),
+    };
+    let agent_keys: Vec<AgentKey> = if mode == Build::Rotated {
+        vec![
+            agent_key_of(AGENT, &agent_key(), AGENT_KEY_FROM, Some(ROTATED_AT)),
+            agent_key_of(AGENT, &hybrid_agent_key(), ROTATED_AT, None),
+        ]
+    } else {
+        agents
+            .iter()
+            .map(|a| agent_key_of(a, &ak, AGENT_KEY_FROM, None))
+            .collect()
+    };
     let mut pack = serde_json::to_value(Pack {
-        format: PACK_FORMAT.into(),
+        format: if hybrid { PACK_FORMAT_2 } else { PACK_FORMAT }.into(),
         generated: "2026-11-13T12:00:00.000Z".into(),
         project: PROJECT.into(),
         project_name: None,
         env: Env::Live,
-        service_keys: vec![service_key_entry()],
-        agent_keys: agents
-            .iter()
-            .map(|a| AgentKey {
-                agent: (*a).into(),
-                key_id: ak.key_id(),
-                public_key: ak.public_key_b64(),
-                valid_from: AGENT_KEY_FROM.into(),
-                valid_to: None,
-            })
-            .collect(),
+        service_keys: vec![sk_entry.clone()],
+        service_pq_keys: Some(pq_keys_of(std::slice::from_ref(&sk_entry))).filter(|k| !k.is_empty()),
+        agent_keys,
         filter: PackFilter::default(),
         heads: heads
             .iter()
@@ -588,6 +678,8 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
                 head_sig: rc.head_sig.clone(),
             })
             .collect(),
+        batches: None,
+        receipt_heads: None,
         records: pack_records,
         anchors: vec![serde_json::to_value(&anchor).unwrap()],
         rule_sets: None,
@@ -595,7 +687,9 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
         export_sig: String::new(),
     })
     .unwrap();
-    sign_export(&mut pack);
+    // 1.2: a `/2` pack holds each batch and receipt head once (§7); a `/1` is left as it is.
+    compact_pack(&mut pack).unwrap();
+    sign_export_with(&mut pack, &sk);
     Fixture {
         records,
         receipts,
@@ -658,7 +752,8 @@ impl Inputs {
     /// Verifier options from a vector entry (`keys`, `agent_keys`, `trust_embedded_agent_keys`, `head`, `bitcoin`).
     pub fn options(entry: &Value, defaults: &Value) -> Options {
         let flag = |k: &str| entry.get(k).and_then(Value::as_bool).unwrap_or(false);
-        let keys: KeysDocument = from_value(entry.get("keys").unwrap_or(&defaults["keys_document"])).unwrap();
+        let mut keys: KeysDocument = from_value(entry.get("keys").unwrap_or(&defaults["keys_document"])).unwrap();
+        attach_pq_keys(&mut keys.keys, &keys.pq_keys).unwrap();
         let agent_keys = match entry.get("agent_keys") {
             Some(Value::Null) => None,
             Some(v) => Some(verify::agent_keys_from_text(&v.to_string()).unwrap()),
@@ -806,7 +901,7 @@ pub fn tampered_packs() -> Vec<(&'static str, &'static str, Value, Inputs)> {
         })
         .unwrap()
     };
-    vec![
+    let mut out = vec![
         ("schema", "an unknown field was added to an envelope", edit(&|p| p["records"][0]["envelope"]["extra"] = json!(1)), none()),
         ("schema", "an envelope names another project", edit(&|p| p["records"][0]["envelope"]["project"] = json!("prj_01JCZQ8Z5X3V7N2M4K6H8G0F1E")), none()),
         ("record_hash", "an envelope's name was changed after signing", edit(&|p| p["records"][1]["envelope"]["name"] = json!("approve_payout_x")), none()),
@@ -947,7 +1042,9 @@ pub fn tampered_packs() -> Vec<(&'static str, &'static str, Value, Inputs)> {
         }, none()),
         ("head_sig", "spec 1.1: local rules changed after the decision named their hash", checks_vectors::checks_pack(PackTamper::LocalRulesChanged), none()),
         ("head_sig", "spec 1.1: local rules that no record of the pack names", checks_vectors::checks_pack(PackTamper::LocalRulesUnnamed), none()),
-    ]
+    ];
+    out.extend(hybrid_tampered());
+    out
 }
 
 /// Packs and inputs that must pass, with the expected check values.
@@ -1118,7 +1215,7 @@ pub fn variants() -> Vec<(&'static str, Value, Inputs)> {
         })),
         ..none()
     };
-    vec![
+    let mut out = vec![
         ("independent service and agent keys, offline", valid.clone(), none()),
         ("young batches no anchor covers yet: anchors and public timestamp pending", not_yet_anchored, none()),
         ("a pack that names its project (signed in the export statement)", named, none()),
@@ -1169,6 +1266,165 @@ pub fn variants() -> Vec<(&'static str, Value, Inputs)> {
         ("tool-call checks: the pack an auditor link gives, without the disclosed values", checks_vectors::checks_pack(PackTamper::NoDisclosed), none()),
         ("spec 1.1: the local rules the decision names, added by the client, shown in words", checks_vectors::checks_pack(PackTamper::LocalRules), none()),
         ("spec 1.1: rule set version 3 with On and Calibrating rules and an exception; the ruling names a Calibrating rule that would have blocked", checks_vectors::checks_pack(PackTamper::Calibrating), none()),
+    ];
+    out.extend(hybrid_variants());
+    out
+}
+
+/// The inputs of a hybrid fixture (1.2): the hybrid witness's keys and the given manifest.
+pub fn hybrid_inputs(manifest: AgentKeysDocument) -> Inputs {
+    Inputs {
+        keys: Some(hybrid_keys_document()),
+        agent_keys: Some(json!(manifest)),
+        ..Inputs::default()
+    }
+}
+
+/// Spec 1.2: packs with hybrid signatures that must pass.
+pub fn hybrid_variants() -> Vec<(&'static str, Value, Inputs)> {
+    let hybrid = build(Build::Hybrid).pack;
+    // The same agent key as the customer wrote it before 1.2: its Ed25519 half only, in a `/1`
+    // manifest. The pack gives its ML-DSA-65 half, so the key is still hybrid (either source can
+    // only make the rule stricter).
+    let classical_view = AgentKeysDocument {
+        format: AGENT_KEYS_FORMAT.into(),
+        keys: vec![agent_key_entry(
+            AGENT,
+            &Keypair::from_seed(&seed(0x60)),
+            AGENT_KEY_FROM,
+            None,
+        )],
+    };
+    vec![
+        ("spec 1.2: every signature is hybrid (Ed25519 and ML-DSA-65)", hybrid.clone(), hybrid_inputs(hybrid_agent_keys_document())),
+        ("spec 1.2: a hybrid witness; the agent's classical key, rotated to a hybrid key after seq 3: seq 1 to 3 are classical only", build(Build::Rotated).pack, hybrid_inputs(rotated_agent_keys_document())),
+        ("spec 1.2: the customer's manifest is from before 1.2 (no ML-DSA-65 key); the pack gives the key's ML-DSA-65 half, so both halves are still required", hybrid.clone(), hybrid_inputs(classical_view)),
+        ("spec 1.2: the hybrid witness's keys taken from the pack (--trust-embedded-keys), service_pq_keys included", hybrid, Inputs { trust_embedded_keys: true, ..hybrid_inputs(hybrid_agent_keys_document()) }),
+    ]
+}
+
+/// The same bytes in base64url with a non-zero unused trailing bit: a spelling every reader refuses,
+/// since each byte string has exactly one (§1).
+pub fn noncanonical(s: &Value) -> Value {
+    let s = s.as_str().unwrap();
+    assert!(s.len() % 4 >= 2, "a spelling with unused bits");
+    const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let last = B64.iter().position(|&c| c == *s.as_bytes().last().unwrap()).unwrap();
+    json!(format!("{}{}", &s[..s.len() - 1], B64[last ^ 1] as char))
+}
+
+/// Drop the ML-DSA-65 half of a hybrid signature.
+pub fn strip_pq(sig: &Value) -> Value {
+    json!(sig.as_str().unwrap().split('.').next().unwrap())
+}
+
+/// Spec 1.2: hybrid packs that must fail, (check id, what was changed, pack, inputs).
+pub fn hybrid_tampered() -> Vec<(&'static str, &'static str, Value, Inputs)> {
+    let hybrid = build(Build::Hybrid).pack;
+    let inputs = || hybrid_inputs(hybrid_agent_keys_document());
+    let edit = |f: &dyn Fn(&mut Value)| {
+        let mut p = hybrid.clone();
+        f(&mut p);
+        p
+    };
+    let classical = valid_fixture().pack;
+    let edit_classical = |f: &dyn Fn(&mut Value)| {
+        let mut p = classical.clone();
+        f(&mut p);
+        p
+    };
+    let mut no_pq_keys = hybrid_keys_document();
+    no_pq_keys.as_object_mut().unwrap().remove("pq_keys");
+    let other_pq = AgentKeysDocument {
+        format: AGENT_KEYS_FORMAT_2.into(),
+        keys: vec![agent_key_entry(
+            AGENT,
+            &Keypair::from_seeds(&seed(0x60), &seed(0xe0)),
+            AGENT_KEY_FROM,
+            None,
+        )],
+    };
+    vec![
+        ("record_sig", "spec 1.2: a hybrid record's ML-DSA-65 half stripped from its signature (a downgrade)", edit(&|p| {
+            p["records"][0]["sig"] = strip_pq(&p["records"][0]["sig"]);
+        }), inputs()),
+        ("record_sig", "spec 1.2: a hybrid record's ML-DSA-65 half taken from another record's signature", edit(&|p| {
+            let other = p["records"][1]["sig"].as_str().unwrap().split('.').nth(1).unwrap().to_string();
+            let ed = p["records"][0]["sig"].as_str().unwrap().split('.').next().unwrap().to_string();
+            p["records"][0]["sig"] = json!(format!("{ed}.{other}"));
+        }), inputs()),
+        ("record_sig", "spec 1.2: the agent key's ML-DSA-65 half and every record's ML-DSA-65 half stripped from the pack; the customer's manifest still names it", edit(&|p| {
+            p["agent_keys"][0].as_object_mut().unwrap().remove("pq_public_key");
+            for r in p["records"].as_array_mut().unwrap() {
+                r["sig"] = strip_pq(&r["sig"]);
+            }
+        }), inputs()),
+        ("record_sig", "spec 1.2: the customer's manifest and the pack give different ML-DSA-65 keys for the agent key", hybrid.clone(), hybrid_inputs(other_pq)),
+        ("batch_sig", "spec 1.2: a batch signature's ML-DSA-65 half stripped", edit(&|p| {
+            p["batches"][0]["batch_sig"] = strip_pq(&p["batches"][0]["batch_sig"]);
+        }), inputs()),
+        ("batch_sig", "spec 1.2: the pinned keys list the hybrid witness key without its ML-DSA-65 half: its hybrid signatures are refused", hybrid.clone(), Inputs {
+            keys: Some(no_pq_keys),
+            ..inputs()
+        }),
+        ("head_sig", "spec 1.2: the export statement's ML-DSA-65 half stripped", edit(&|p| {
+            p["export_sig"] = strip_pq(&p["export_sig"]);
+        }), inputs()),
+        ("head_sig", "spec 1.2: an export head's ML-DSA-65 half stripped", edit(&|p| {
+            p["heads"][0]["head_sig"] = strip_pq(&p["heads"][0]["head_sig"]);
+        }), inputs()),
+        ("anchor", "spec 1.2: the anchor signature's ML-DSA-65 half stripped", edit(&|p| {
+            p["anchors"][0]["anchor_sig"] = strip_pq(&p["anchors"][0]["anchor_sig"]);
+        }), inputs()),
+        ("schema", "spec 1.2: a signafaide-pack/1 that holds ML-DSA-65 keys", edit(&|p| {
+            p["format"] = json!(PACK_FORMAT);
+        }), inputs()),
+        ("schema", "spec 1.2: a shared batch removed from the pack: a receipt names a batch the pack does not hold", edit(&|p| {
+            p["batches"].as_array_mut().unwrap().remove(1);
+        }), inputs()),
+        ("schema", "spec 1.2: a shared receipt head removed from the pack: a receipt names a head the pack does not hold", edit(&|p| {
+            p["receipt_heads"].as_array_mut().unwrap().remove(1);
+        }), inputs()),
+        ("schema", "spec 1.2: a shared batch changed after the service signed it: its receipts name a batch the pack does not hold", edit(&|p| {
+            p["batches"][0]["batch"]["size"] = json!(4);
+        }), inputs()),
+        ("batch_sig", "spec 1.2: the shared signatures of the two batches swapped", edit(&|p| {
+            let a = p["batches"][0]["batch_sig"].take();
+            p["batches"][0]["batch_sig"] = p["batches"][1]["batch_sig"].take();
+            p["batches"][1]["batch_sig"] = a;
+        }), inputs()),
+        ("head_sig", "spec 1.2: the shared signatures of the two receipt heads swapped", edit(&|p| {
+            let a = p["receipt_heads"][0]["head_sig"].take();
+            p["receipt_heads"][0]["head_sig"] = p["receipt_heads"][1]["head_sig"].take();
+            p["receipt_heads"][1]["head_sig"] = a;
+        }), inputs()),
+        ("schema", "spec 1.2: a signafaide-pack/1 with an empty service_pq_keys", edit_classical(&|p| {
+            p["service_pq_keys"] = json!([]);
+        }), Inputs::default()),
+        ("schema", "spec 1.2: a signafaide-pack/1 with an empty batches list", edit_classical(&|p| {
+            p["batches"] = json!([]);
+        }), Inputs::default()),
+        ("schema", "spec 1.2: a signafaide-pack/1 with an empty receipt_heads list", edit_classical(&|p| {
+            p["receipt_heads"] = json!([]);
+        }), Inputs::default()),
+        ("schema", "spec 1.2: a signafaide-pack/2 with an empty service_pq_keys", edit(&|p| {
+            p["service_pq_keys"] = json!([]);
+        }), inputs()),
+        ("schema", "spec 1.2: the pack's service_pq_keys entry spelled with non-zero trailing bits (the same bytes, not canonical base64url)", edit(&|p| {
+            p["service_pq_keys"][0]["pq_public_key"] = noncanonical(&p["service_pq_keys"][0]["pq_public_key"]);
+        }), inputs()),
+        ("schema", "spec 1.2: a record signature's Ed25519 half spelled with non-zero trailing bits (the same bytes, not canonical base64url)", edit(&|p| {
+            let sig = p["records"][0]["sig"].as_str().unwrap().to_string();
+            let (ed, pq) = sig.split_once('.').unwrap();
+            p["records"][0]["sig"] = json!(format!("{}.{pq}", noncanonical(&json!(ed)).as_str().unwrap()));
+        }), inputs()),
+        ("schema", "spec 1.2: an unused shared batch that cannot be canonicalised (an integer beyond 2^53)", edit(&|p| {
+            p["batches"].as_array_mut().unwrap().push(json!({"batch": {"x": 9_007_199_254_740_993_u64}, "batch_sig": "x"}));
+        }), inputs()),
+        ("schema", "spec 1.2: a signafaide-pack/2 receipt that holds its batch signature itself", edit(&|p| {
+            let sig = p["batches"][0]["batch_sig"].clone();
+            p["records"][0]["receipt"]["batch_sig"] = sig;
+        }), inputs()),
     ]
 }
 
@@ -1274,6 +1530,9 @@ fn expected(report: &verify::Report) -> Value {
     out["tool_call_checks_lines"] = json!(report.tool_checks_lines());
     out["rules"] = json!(report.rules);
     out["rules_lines"] = json!(report.rules_lines());
+    // Spec 1.2: the signature kinds, and their line.
+    out["signatures"] = json!(report.signatures);
+    out["signatures_line"] = json!(report.signatures.as_ref().map(|s| s.line()));
     out
 }
 
@@ -1559,6 +1818,7 @@ pub fn generate() -> Value {
         agent: AGENT.into(),
         public_key: ak.public_key_b64(),
         valid_from: AGENT_KEY_FROM.into(),
+        pq_public_key: None,
     };
     let rv = serde_json::to_value(&registration).unwrap();
     let rh = registration.hash().unwrap();
@@ -1569,6 +1829,7 @@ pub fn generate() -> Value {
             public_key: ok.public_key_b64(),
             valid_from: "2026-12-01T00:00:00.000Z".into(),
             valid_to: None,
+            pq_public_key: None,
         },
         service_key_entry(),
     ];
@@ -1684,8 +1945,134 @@ pub fn generate() -> Value {
     out["tool_names"] = json!(tool_name_cases());
     out["checks"] = checks_vectors::generate();
     out["key_lifecycle"] = key_lifecycle(&out);
+    out["hybrid"] = hybrid_section();
     out["tool_names_note"] = json!("Tool declarations (spec 2.6). declared_name is the tool's name as a declaration holds it: the name itself up to 101 characters (Unicode code points), else its first 92 characters, a tilde and the first 8 hex characters of sha256(UTF-8 tool name). recorded_note and unrecorded_note are the envelope names of the two notes that declare the tool. A variant's expect.coverage is the report's coverage object and expect.coverage_lines its coverage lines, in order. Telemetry notes (spec 2.7): a variant's expect.telemetry is the report's telemetry object (agents with a telemetry note only) and expect.telemetry_lines its telemetry lines, in order.");
     out
+}
+
+/// Spec 1.2 hybrid signatures (§1, §2.4, §2.5, §5): the keys from their seeds, a signature per
+/// domain, signatures that must fail, a hybrid registration, manifest, keys document and keys_hash.
+/// ML-DSA-65 here is deterministic (FIPS 204, empty context); an implementation that signs hedged
+/// (randomised) makes other, equally valid signatures, so it reproduces the keys and verifies the
+/// signatures rather than reproducing them.
+fn hybrid_section() -> Value {
+    let (ak, sk, ok) = (hybrid_agent_key(), hybrid_service_key(), agent_key());
+    let probe = sha256(b"signafaide");
+    let key = |name: &str, ed: u8, pq: u8, k: &Keypair| {
+        json!({"name": name, "seed_hex": hex::encode(seed(ed)), "pq_seed_hex": hex::encode(seed(pq)),
+               "secret": k.secret_b64(), "public_key": k.public_key_b64(), "pq_public_key": k.pq_public_key_b64(), "key_id": k.key_id()})
+    };
+    let domains = [
+        Domain::Record,
+        Domain::Batch,
+        Domain::Head,
+        Domain::Anchor,
+        Domain::Register,
+        Domain::Rotate,
+        Domain::AgentKey,
+        Domain::Export,
+        Domain::Draft,
+        Domain::Ruling,
+        Domain::Rules,
+        Domain::Fingerprints,
+    ];
+    let signatures: Vec<Value> = domains
+        .iter()
+        .map(|&d| {
+            let k = if matches!(d, Domain::Record | Domain::Register | Domain::Rotate | Domain::AgentKey | Domain::Draft) { ("agent", &ak) } else { ("service", &sk) };
+            let sig = k.1.sign(d, &probe);
+            assert_eq!(sign::verify(&k.1.public_key_b64(), k.1.pq_public_key_b64().as_deref(), d, &probe, &sig).unwrap(), sign::SigKind::Hybrid);
+            json!({"domain": d.as_str(), "key": k.0, "hash": probe.hex(), "message_hex": hex::encode(sign::message(d, &probe)), "sig": sig})
+        })
+        .collect();
+    let good = ak.sign(Domain::Record, &probe);
+    let (ed, pq) = good.split_once('.').unwrap();
+    let mut flipped = sign::b64url_decode(pq).unwrap();
+    flipped[100] ^= 0x01;
+    let other_domain = ak.sign(Domain::Draft, &probe);
+    let classical = ok.sign(Domain::Record, &probe);
+    // `pq_known`: whether the verifier knows the key's ML-DSA-65 half (it is hybrid) or not.
+    let invalid = vec![
+        json!({"name": "the ML-DSA-65 half stripped (a downgrade)", "key": "agent", "pq_known": true, "sig": ed}),
+        json!({"name": "the ML-DSA-65 half with one bit changed", "key": "agent", "pq_known": true, "sig": format!("{ed}.{}", sign::b64url(&flipped))}),
+        json!({"name": "the ML-DSA-65 half over another domain", "key": "agent", "pq_known": true, "sig": format!("{ed}.{}", other_domain.split_once('.').unwrap().1)}),
+        json!({"name": "the Ed25519 half over another domain", "key": "agent", "pq_known": true, "sig": format!("{}.{pq}", other_domain.split_once('.').unwrap().0)}),
+        json!({"name": "an empty ML-DSA-65 half", "key": "agent", "pq_known": true, "sig": format!("{ed}.")}),
+        json!({"name": "a third part", "key": "agent", "pq_known": true, "sig": format!("{good}.AA")}),
+        json!({"name": "a truncated ML-DSA-65 half", "key": "agent", "pq_known": true, "sig": format!("{ed}.{}", &pq[..pq.len() - 4])}),
+        json!({"name": "a hybrid signature for a key known as classical only", "key": "agent", "pq_known": false, "sig": good}),
+    ];
+    for c in &invalid {
+        let pqk = if c["pq_known"].as_bool().unwrap() {
+            ak.pq_public_key_b64()
+        } else {
+            None
+        };
+        assert!(
+            sign::verify(
+                &ak.public_key_b64(),
+                pqk.as_deref(),
+                Domain::Record,
+                &probe,
+                c["sig"].as_str().unwrap()
+            )
+            .is_err(),
+            "{}",
+            c["name"]
+        );
+    }
+    let registration = Registration {
+        project: PROJECT.into(),
+        env: Env::Live,
+        agent: AGENT.into(),
+        public_key: ak.public_key_b64(),
+        valid_from: AGENT_KEY_FROM.into(),
+        pq_public_key: ak.pq_public_key_b64(),
+    };
+    let rv = serde_json::to_value(&registration).unwrap();
+    let rh = registration.hash().unwrap();
+    let created = "2026-11-13T11:00:00.000Z";
+    let keys = vec![service_key_entry(), hybrid_service_key_entry()];
+    let committed = json!([
+        {"key_id": hybrid_service_key_entry().key_id, "public_key": hybrid_service_key_entry().public_key, "valid_from": SERVICE_KEY_FROM, "pq_public_key": sk.pq_public_key_b64()},
+        {"key_id": service_key_entry().key_id, "public_key": service_key_entry().public_key, "valid_from": SERVICE_KEY_FROM},
+    ]);
+    let keys_hash = service_keys_hash(&keys, time::parse(created).unwrap()).unwrap();
+    assert_eq!(
+        keys_hash,
+        crate::hash::hash_json(&{
+            let mut c = committed.as_array().unwrap().clone();
+            c.sort_by(|a, b| a["key_id"].as_str().cmp(&b["key_id"].as_str()));
+            json!(c)
+        })
+        .unwrap()
+    );
+    let mut sorted = committed.as_array().unwrap().clone();
+    sorted.sort_by(|a, b| a["key_id"].as_str().cmp(&b["key_id"].as_str()));
+    json!({
+        "about": "Specification 1.2: hybrid keys sign with Ed25519 and ML-DSA-65 (FIPS 204, ML-DSA.Sign with an empty context) over the same message bytes, written <ed25519>.<ml-dsa-65>, each base64url without padding. A key is hybrid when the place the verifier learns it from gives its pq_public_key; a hybrid key's signature without a valid ML-DSA-65 half fails, and a classical key's (Ed25519 only) verifies as classical only. secret is the 64-byte Ed25519 seed followed by the ML-DSA-65 seed (xi), base64url. The signatures here are deterministic ML-DSA; hedged signatures from another implementation differ and verify the same.",
+        "sizes": {"ml_dsa_65_public_key_bytes": sign::ML_DSA_65_PUBLIC_KEY_BYTES, "ml_dsa_65_signature_bytes": sign::ML_DSA_65_SIGNATURE_BYTES},
+        "keys": [key("agent", 0x60, 0x80, &ak), key("service", 0xa0, 0xc0, &sk)],
+        "signatures": signatures,
+        "invalid_signatures": {"domain": "record", "hash": probe.hex(), "cases": invalid},
+        "classical": {"domain": "record", "hash": probe.hex(), "public_key": ok.public_key_b64(), "sig": classical, "kind": "classical_only"},
+        "registration": {
+            "registration": rv,
+            "registration_jcs": jcs::canonicalize(&rv).unwrap(),
+            "registration_hash": rh,
+            "proof": ak.sign(Domain::Register, &rh),
+            "rotation": {"key": "classical agent key (seed 0x00..0x1f)", "key_id": ok.key_id(), "sig": ok.sign(Domain::Rotate, &rh)},
+        },
+        "agent_keys_document": hybrid_agent_keys_document(),
+        "rotated_agent_keys_document": rotated_agent_keys_document(),
+        "keys_document": hybrid_keys_document(),
+        "keys_hash": {
+            "keys_document": {"keys": keys, "pq_keys": pq_keys_of(&keys)},
+            "created": created,
+            "committed_jcs": jcs::canonicalize(&json!(sorted)).unwrap(),
+            "keys_hash": keys_hash,
+        },
+    })
 }
 
 /// `key_lifecycle` (spec §5, §7): revocation and rotation cases that every implementation runs
@@ -1935,4 +2322,26 @@ fn key_lifecycle(v: &Value) -> Value {
 /// stale state, as both SDKs implement it (`staleTransition`, `stale_transition`).
 fn stale_transitions() -> Value {
     serde_json::from_str(r#"[{"name": "the held object's signer revoked or no longer held: the clock starts", "state": {"since": null, "refused": null, "retry": null}, "event": {"type": "signer_bad"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-21T12:00:00.000Z", "refused": null, "retry": null}}, {"name": "the signer still bad: an earlier since stays", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}, "event": {"type": "signer_bad"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}}, {"name": "a refused signed item: the clock starts, the refusal kept for the words, a wait of 60 s", "state": {"since": null, "refused": null, "retry": null}, "event": {"type": "refused", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-21T12:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:01:00.000Z"}}}, {"name": "refused again: since stays, the refusal overwritten, the wait doubles", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 3, "until": "2026-11-21T11:59:00.000Z"}}, "event": {"type": "refused", "refused": {"cause": "unknown_key", "step": "signature", "key_id": "0f1e2d3c4b5a6978", "offered": 4}}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "unknown_key", "step": "signature", "key_id": "0f1e2d3c4b5a6978", "offered": 4}, "retry": {"failures": 4, "until": "2026-11-21T12:08:00.000Z"}}}, {"name": "the wait never passes an hour", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 10, "until": "2026-11-21T11:59:00.000Z"}}, "event": {"type": "refused", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 11, "until": "2026-11-21T13:00:00.000Z"}}}, {"name": "a wait ending more than an hour from now ends an hour from now", "state": {"since": null, "refused": null, "retry": {"failures": 2, "until": "2027-01-01T00:00:00.000Z"}}, "event": {"type": "network"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": null, "refused": null, "retry": {"failures": 2, "until": "2026-11-21T13:00:00.000Z"}}}, {"name": "an unsigned answer (304, null, empty) neither starts nor clears", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}, "event": {"type": "unsigned"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}}, {"name": "a network error neither starts nor clears", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}, "event": {"type": "network"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}}, {"name": "a key list change neither starts nor clears", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}, "event": {"type": "keys_changed"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}}, {"name": "a re-save neither starts nor clears", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}, "event": {"type": "resaved"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}}, {"name": "only a verified object written clears, the wait too", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}, "confirmed": true}, "event": {"type": "verified"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": null, "refused": null, "retry": null}}, {"name": "a since in the future counts as now", "state": {"since": "2999-01-01T00:00:00.000Z", "refused": null, "retry": null}, "event": {"type": "unsigned"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-21T12:00:00.000Z", "refused": null, "retry": null}}, {"name": "nothing held: a refusal waits but starts no clock", "state": {"since": null, "refused": null, "retry": null}, "event": {"type": "refused", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}}, "held": false, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": null, "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:01:00.000Z"}}}, {"name": "nothing held: a second refusal doubles the wait, still no clock", "state": {"since": null, "refused": {"cause": "step", "step": "reset", "key_id": null, "offered": null}, "retry": {"failures": 1, "until": "2026-11-21T11:59:30.000Z"}}, "event": {"type": "refused", "refused": {"cause": "step", "step": "reset", "key_id": null, "offered": null}}, "held": false, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": null, "refused": {"cause": "step", "step": "reset", "key_id": null, "offered": null}, "retry": {"failures": 2, "until": "2026-11-21T12:02:00.000Z"}}}, {"name": "nothing held: no signer, no clock", "state": {"since": null, "refused": null, "retry": null}, "event": {"type": "signer_bad"}, "held": false, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": null, "refused": null, "retry": null}}, {"name": "two processes: the earlier since stays", "state": {"since": "2026-11-21T12:00:00.000Z", "refused": null, "retry": null}, "event": {"type": "merge", "since": "2026-11-20T00:00:00.000Z"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}}, {"name": "two processes: a since in the future from the other counts as now", "state": {"since": null, "refused": null, "retry": null}, "event": {"type": "merge", "since": "2999-01-01T00:00:00.000Z"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-21T12:00:00.000Z", "refused": null, "retry": null}}, {"name": "a pull that began stale and did not clear: the mark is confirmed (noted from now on)", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}, "event": {"type": "pull_done", "stale_before": true}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null, "confirmed": true}}, {"name": "a pull that began fresh: not confirmed (a one-off glitch is never noted)", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}, "event": {"type": "pull_done", "stale_before": false}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}}, {"name": "a refusal keeps the confirmation", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null, "confirmed": true}, "event": {"type": "refused", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:01:00.000Z"}, "confirmed": true}}]"#).unwrap()
+}
+
+#[cfg(test)]
+mod shared_receipts {
+    use super::*;
+
+    /// 1.2: a `/2` pack's shared batches and heads put back into its receipts give exactly the
+    /// receipts the witness signed (what replay and other readers show); a `/1` pack is untouched.
+    #[test]
+    fn a_compact_pack_expands_to_the_signed_receipts() {
+        let f = build(Build::Hybrid);
+        let full = pack_records_full(&f.pack).unwrap();
+        let got: Vec<Receipt> = full.iter().map(|r| from_value(&r["receipt"]).unwrap()).collect();
+        assert_eq!(got, f.receipts);
+        assert_eq!(f.pack["batches"].as_array().unwrap().len(), 2);
+        let v = build(Build::Valid);
+        assert!(v.pack.get("batches").is_none() && v.pack.get("receipt_heads").is_none());
+        assert_eq!(
+            &pack_records_full(&v.pack).unwrap(),
+            v.pack["records"].as_array().unwrap()
+        );
+    }
 }

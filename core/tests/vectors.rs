@@ -7,8 +7,9 @@ use signafaide_core::hash::hash_json;
 use signafaide_core::merkle::{self, Tree};
 use signafaide_core::ots::DetachedFile;
 use signafaide_core::sign::{self, Domain};
-use signafaide_core::verify::{contents_from_text, verify_pack, Options, Status};
+use signafaide_core::verify::{self, contents_from_text, verify_pack, Options, Status};
 use signafaide_core::*;
+use signafaide_core::{jcs, keyset, time};
 
 fn vectors() -> Value {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../spec/vectors.json");
@@ -78,6 +79,7 @@ fn record_vectors() {
         assert_eq!(e.record_hash().unwrap(), h(&r["record_hash"]));
         sign::verify(
             agent["public_key"].as_str().unwrap(),
+            None,
             Domain::Record,
             &h(&r["record_hash"]),
             r["sig"].as_str().unwrap(),
@@ -115,7 +117,7 @@ fn key_and_signature_vectors() {
             hex::encode(sign::message(d, &h(&s["hash"]))),
             s["message_hex"].as_str().unwrap()
         );
-        sign::verify(service, d, &h(&s["hash"]), s["sig"].as_str().unwrap()).unwrap();
+        sign::verify(service, None, d, &h(&s["hash"]), s["sig"].as_str().unwrap()).unwrap();
     }
     for s in v["cross_domain"].as_array().unwrap() {
         let d = match s["verify_domain"].as_str().unwrap() {
@@ -125,7 +127,7 @@ fn key_and_signature_vectors() {
             "draft" => Domain::Draft,
             other => panic!("unknown domain {other}"),
         };
-        assert!(sign::verify(service, d, &h(&s["hash"]), s["sig"].as_str().unwrap()).is_err());
+        assert!(sign::verify(service, None, d, &h(&s["hash"]), s["sig"].as_str().unwrap()).is_err());
     }
 }
 
@@ -153,6 +155,7 @@ fn merkle_and_batch_vectors() {
     assert_eq!(batch.hash().unwrap(), h(&b["batch_hash"]));
     sign::verify(
         v["keys"][1]["public_key"].as_str().unwrap(),
+        None,
         Domain::Batch,
         &h(&b["batch_hash"]),
         b["batch_sig"].as_str().unwrap(),
@@ -237,6 +240,7 @@ fn registration_agent_keys_and_keys_hash_vectors() {
     assert_eq!(reg.hash().unwrap(), h(&r["registration_hash"]));
     sign::verify(
         &reg.public_key,
+        None,
         Domain::Register,
         &reg.hash().unwrap(),
         r["proof"].as_str().unwrap(),
@@ -244,6 +248,7 @@ fn registration_agent_keys_and_keys_hash_vectors() {
     .unwrap();
     assert!(sign::verify(
         &reg.public_key,
+        None,
         Domain::Record,
         &reg.hash().unwrap(),
         r["proof"].as_str().unwrap()
@@ -251,6 +256,7 @@ fn registration_agent_keys_and_keys_hash_vectors() {
     .is_err());
     sign::verify(
         v["keys"][2]["public_key"].as_str().unwrap(),
+        None,
         Domain::Rotate,
         &reg.hash().unwrap(),
         r["rotation"]["sig"].as_str().unwrap(),
@@ -284,6 +290,7 @@ fn registration_agent_keys_and_keys_hash_vectors() {
     assert_eq!(st.hash().unwrap(), h(&e["statement_hash"]));
     sign::verify(
         v["keys"][1]["public_key"].as_str().unwrap(),
+        None,
         Domain::Export,
         &h(&e["statement_hash"]),
         e["export_sig"].as_str().unwrap(),
@@ -322,6 +329,10 @@ fn variants_pass_with_their_values() {
         if let Some(n) = t["expect"]["chain_note"].as_str() {
             assert!(r.check("chain").detail.contains(n), "{}\n{}", t["name"], r.to_text());
         }
+        // Spec 1.2: the signature kinds and their line.
+        assert_eq!(json!(r.signatures), t["expect"]["signatures"], "{}", t["name"]);
+        let line = format!("signatures: {}", t["expect"]["signatures_line"].as_str().unwrap());
+        assert!(r.to_text().lines().any(|l| l == line), "{}\n{}", t["name"], r.to_text());
         // Tool coverage (§7): the same object and the same lines in every verifier.
         assert_eq!(
             serde_json::to_value(&r.coverage).unwrap(),
@@ -640,7 +651,7 @@ fn time_clamp_vectors() {
 fn every_tampered_pack_fails_at_its_check() {
     let v = vectors();
     let tampered = v["tampered"].as_array().unwrap();
-    assert_eq!(tampered.len(), 59, "one tampered pack per rule");
+    assert_eq!(tampered.len(), 82, "one tampered pack per rule");
     for id in v["check_ids"].as_array().unwrap() {
         assert!(tampered.iter().any(|t| t["check"] == *id), "no tampered pack for {id}");
     }
@@ -779,6 +790,13 @@ fn domain(name: &str) -> Domain {
         "fingerprints" => Domain::Fingerprints,
         "batch" => Domain::Batch,
         "head" => Domain::Head,
+        "record" => Domain::Record,
+        "anchor" => Domain::Anchor,
+        "register" => Domain::Register,
+        "rotate" => Domain::Rotate,
+        "agent_key" => Domain::AgentKey,
+        "export" => Domain::Export,
+        "draft" => Domain::Draft,
         other => panic!("unknown domain {other}"),
     }
 }
@@ -805,11 +823,11 @@ fn checks_signatures_and_domains() {
             hex::encode(sign::message(d, &h(&s["hash"]))),
             s["message_hex"].as_str().unwrap()
         );
-        sign::verify(service, d, &h(&s["hash"]), s["sig"].as_str().unwrap()).unwrap();
+        sign::verify(service, None, d, &h(&s["hash"]), s["sig"].as_str().unwrap()).unwrap();
     }
     for s in c["cross_domain"].as_array().unwrap() {
         let d = domain(s["verify_domain"].as_str().unwrap());
-        assert!(sign::verify(service, d, &h(&s["hash"]), s["sig"].as_str().unwrap()).is_err());
+        assert!(sign::verify(service, None, d, &h(&s["hash"]), s["sig"].as_str().unwrap()).is_err());
     }
 }
 
@@ -905,6 +923,7 @@ fn checks_rule_set_documents_and_updates() {
         assert_eq!(sha256(e["rules_jcs"].as_str().unwrap().as_bytes()), h(&e["rules_hash"]));
         sign::verify(
             &keys[0].public_key,
+            None,
             Domain::Rules,
             &h(&e["rules_hash"]),
             e["sig"].as_str().unwrap(),
@@ -1079,6 +1098,7 @@ fn checks_rulings_and_ruled_record() {
     assert_eq!(hash_json(g).unwrap(), h(&rr["ruling_hash"]));
     sign::verify(
         service,
+        None,
         Domain::Ruling,
         &h(&rr["ruling_hash"]),
         receipt.ruling_sig.as_deref().unwrap(),
@@ -1096,6 +1116,7 @@ fn checks_rulings_and_ruled_record() {
     for t in rr["tampered"].as_array().unwrap() {
         let ok = sign::verify(
             service,
+            None,
             Domain::Ruling,
             &hash_json(&t["ruling"]).unwrap(),
             t["ruling_sig"].as_str().unwrap(),
@@ -1501,4 +1522,165 @@ fn key_lifecycle_vectors() {
         let got = signafaide_core::keyset::cross_check_json(&t["pinned"].to_string(), &t["published"].to_string());
         assert_eq!(got, t["expect"], "{}", t["name"]);
     }
+}
+
+/// Spec 1.2: hybrid keys from their seeds, signatures per domain, the downgrade cases, and the
+/// hybrid registration, manifest, keys document and keys_hash, checked without the generator.
+#[test]
+fn hybrid_vectors() {
+    let v = vectors();
+    let hy = &v["hybrid"];
+    let seed = |x: &Value| -> [u8; 32] { hex::decode(x.as_str().unwrap()).unwrap().try_into().unwrap() };
+    let mut pubs = std::collections::BTreeMap::new();
+    for k in hy["keys"].as_array().unwrap() {
+        let kp = sign::Keypair::from_seeds(&seed(&k["seed_hex"]), &seed(&k["pq_seed_hex"]));
+        assert_eq!(kp.public_key_b64(), k["public_key"].as_str().unwrap());
+        assert_eq!(kp.pq_public_key_b64().unwrap(), k["pq_public_key"].as_str().unwrap());
+        assert_eq!(kp.key_id(), k["key_id"].as_str().unwrap());
+        assert_eq!(kp.secret_b64(), k["secret"].as_str().unwrap());
+        assert_eq!(
+            sign::Keypair::from_seed_b64(k["secret"].as_str().unwrap())
+                .unwrap()
+                .pq_public_key_b64(),
+            kp.pq_public_key_b64()
+        );
+        pubs.insert(
+            k["name"].as_str().unwrap().to_string(),
+            (kp.public_key_b64(), kp.pq_public_key_b64().unwrap()),
+        );
+    }
+    assert_eq!(hy["signatures"].as_array().unwrap().len(), 12);
+    for s in hy["signatures"].as_array().unwrap() {
+        let (pk, pq) = &pubs[s["key"].as_str().unwrap()];
+        let d = domain(s["domain"].as_str().unwrap());
+        let hash = h(&s["hash"]);
+        let sig = s["sig"].as_str().unwrap();
+        assert_eq!(hex::encode(sign::message(d, &hash)), s["message_hex"].as_str().unwrap());
+        assert_eq!(
+            sign::verify(pk, Some(pq), d, &hash, sig).unwrap(),
+            sign::SigKind::Hybrid
+        );
+        let (_, pq_half) = sig.split_once('.').unwrap();
+        assert_eq!(
+            sign::b64url_decode(pq_half).unwrap().len(),
+            hy["sizes"]["ml_dsa_65_signature_bytes"].as_u64().unwrap() as usize
+        );
+    }
+    let inv = &hy["invalid_signatures"];
+    for c in inv["cases"].as_array().unwrap() {
+        let (pk, pq) = &pubs[c["key"].as_str().unwrap()];
+        let pq = c["pq_known"].as_bool().unwrap().then_some(pq.as_str());
+        assert!(
+            sign::verify(
+                pk,
+                pq,
+                domain(inv["domain"].as_str().unwrap()),
+                &h(&inv["hash"]),
+                c["sig"].as_str().unwrap()
+            )
+            .is_err(),
+            "{}",
+            c["name"]
+        );
+    }
+    let cl = &hy["classical"];
+    assert_eq!(
+        sign::verify(
+            cl["public_key"].as_str().unwrap(),
+            None,
+            Domain::Record,
+            &h(&cl["hash"]),
+            cl["sig"].as_str().unwrap()
+        )
+        .unwrap(),
+        sign::SigKind::Classical
+    );
+    // A hybrid registration: the proof is hybrid; a rotation by a classical key is classical.
+    let reg: Registration = from_value(&hy["registration"]["registration"]).unwrap();
+    assert_eq!(
+        jcs::canonicalize(&hy["registration"]["registration"]).unwrap(),
+        hy["registration"]["registration_jcs"].as_str().unwrap()
+    );
+    assert_eq!(reg.hash().unwrap(), h(&hy["registration"]["registration_hash"]));
+    assert_eq!(
+        sign::verify(
+            &reg.public_key,
+            reg.pq_public_key.as_deref(),
+            Domain::Register,
+            &reg.hash().unwrap(),
+            hy["registration"]["proof"].as_str().unwrap()
+        )
+        .unwrap(),
+        sign::SigKind::Hybrid
+    );
+    let stripped = hy["registration"]["proof"].as_str().unwrap().split('.').next().unwrap();
+    assert!(sign::verify(
+        &reg.public_key,
+        reg.pq_public_key.as_deref(),
+        Domain::Register,
+        &reg.hash().unwrap(),
+        stripped
+    )
+    .is_err());
+    // Manifests: `/2` with a hybrid entry; the same entry in a `/1` manifest is refused.
+    for name in ["agent_keys_document", "rotated_agent_keys_document"] {
+        let keys = verify::agent_keys_from_text(&hy[name].to_string()).unwrap();
+        assert!(keys.iter().any(|k| k.pq_public_key.is_some()), "{name}");
+    }
+    let mut as_v1 = hy["agent_keys_document"].clone();
+    as_v1["format"] = json!("signafaide-agent-keys/1");
+    assert!(verify::agent_keys_from_text(&as_v1.to_string()).is_err());
+    let mut no_pq = hy["agent_keys_document"].clone();
+    no_pq["keys"][0].as_object_mut().unwrap().remove("pq_public_key");
+    assert!(
+        verify::agent_keys_from_text(&no_pq.to_string()).is_err(),
+        "the self-signature covers pq_public_key"
+    );
+    // Keys documents: pq_keys attach to their keys; one naming no key, or twice, is malformed.
+    let (keys, _) = keyset::load(&hy["keys_document"].to_string()).unwrap();
+    assert_eq!(keys[0].pq_public_key.as_deref(), Some(pubs["service"].1.as_str()));
+    let mut bad = hy["keys_document"].clone();
+    bad["pq_keys"][0]["key_id"] = json!("0000000000000000");
+    assert!(keyset::load(&bad.to_string()).is_err());
+    let mut twice = hy["keys_document"].clone();
+    let e = twice["pq_keys"][0].clone();
+    twice["pq_keys"].as_array_mut().unwrap().push(e);
+    assert!(keyset::load(&twice.to_string()).is_err());
+    let kh = &hy["keys_hash"];
+    let (keys, _) = keyset::load(&kh["keys_document"].to_string()).unwrap();
+    let created = time::parse(kh["created"].as_str().unwrap()).unwrap();
+    assert_eq!(service_keys_hash(&keys, created).unwrap(), h(&kh["keys_hash"]));
+    assert_eq!(
+        sha256(kh["committed_jcs"].as_str().unwrap().as_bytes()),
+        h(&kh["keys_hash"])
+    );
+    // A pinned hybrid key whose published entry lost or changed its ML-DSA-65 half: KEYS DIFFER.
+    let pinned = hy["keys_document"].to_string();
+    assert!(matches!(keyset::cross_check(&pinned, &pinned), Ok(Ok(_))));
+    let mut lost = hy["keys_document"].clone();
+    lost.as_object_mut().unwrap().remove("pq_keys");
+    assert!(matches!(keyset::cross_check(&pinned, &lost.to_string()), Ok(Err(_))));
+    // Every hybrid tampered pack fails, and the hybrid variants report their kinds.
+    let tampered: Vec<&Value> = v["tampered"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["tamper"].as_str().unwrap().starts_with("spec 1.2"))
+        .collect();
+    assert_eq!(tampered.len(), 23);
+    let variants: Vec<&Value> = v["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["name"].as_str().unwrap().starts_with("spec 1.2"))
+        .collect();
+    assert_eq!(variants.len(), 4);
+    assert_eq!(
+        variants[1]["expect"]["signatures"],
+        json!({"records_hybrid": 1, "records_classical_only": 3, "export": "hybrid"})
+    );
+    assert_eq!(
+        v["pack"]["expect"]["signatures"],
+        json!({"records_hybrid": 0, "records_classical_only": 4, "export": "classical_only"})
+    );
 }

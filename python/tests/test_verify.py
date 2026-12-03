@@ -53,6 +53,20 @@ def resign(pack, service):
     return service.sign_export(pack)
 
 
+def receipt_head(pack, rec):
+    """The signed head a record's receipt names: held in a /1 receipt, shared in a /2 pack (§7)."""
+    if "head_hash" not in rec["receipt"]:
+        return {"head": rec["receipt"]["head"], "head_sig": rec["receipt"]["head_sig"]}
+    return next(h for h in pack["receipt_heads"] if hash_json(h["head"]) == rec["receipt"]["head_hash"])
+
+
+def batch_entries(pack):
+    """Each distinct ``(batch_hash, batch)`` of a pack, /1 or /2."""
+    if "batches" in pack:
+        return [(hash_json(b["batch"]), b["batch"]) for b in pack["batches"]]
+    return list({r["receipt"]["batch_hash"]: r["receipt"]["batch"] for r in pack["records"]}.items())
+
+
 def statuses(report):
     return {c.id: c.status for c in report.checks}
 
@@ -80,12 +94,26 @@ def test_clean_pack_passes(pack, keys):
     assert (
         lines[0].startswith("signafAIde pack prj_")
         and no_counts(lines[-1]).startswith("PASS" + SCOPE)
-        and len(lines) == 16
+        and len(lines) == 17
     )
-    assert lines[-3].startswith("pending: co-signed, waiting for the public timestamp")
+    assert lines[-4].startswith("pending: co-signed, waiting for the public timestamp")
+    # Spec 1.2: the SDK's keys and the (fake) witness's key are hybrid, so every record round-trips
+    # with both signatures.
+    assert lines[-2] == (
+        "signatures: records: 5 hybrid (Ed25519 + ML-DSA-65), 0 classical only (Ed25519); export statement: hybrid"
+    )
+    assert pack["format"] == "signafaide-pack/2" and "service_pq_keys" in pack
+    assert all("." in rec["sig"] for rec in pack["records"])
+    # Each batch and receipt head is held once in a /2 pack; receipts name them by hash (§7).
+    assert pack["batches"] and all("." in b["batch_sig"] for b in pack["batches"])
+    assert pack["receipt_heads"] and all("." in h["head_sig"] for h in pack["receipt_heads"])
+    assert all(
+        "head_hash" in rec["receipt"] and not {"batch", "batch_sig", "head", "head_sig"} & set(rec["receipt"])
+        for rec in pack["records"]
+    )
     # Tool coverage (§7), a note before the result line: this agent declared no tool list.
     assert (
-        lines[-2]
+        lines[-3]
         == "coverage: claims-project: no tool list was declared, so the pack cannot show which of the agent's tools are recorded"
     )
     assert r.coverage == {"claims-project": {"declared": [], "undeclared_recorded": [], "declared_at_seq": None}}
@@ -166,9 +194,7 @@ def test_client_head_file_catches_truncation(pack, keys, recorder, service):
     assert verify_pack(pack, keys, heads=heads).ok
     short = copy.deepcopy(pack)
     del short["records"][-1]
-    short["heads"] = [
-        {"head": short["records"][-1]["receipt"]["head"], "head_sig": short["records"][-1]["receipt"]["head_sig"]}
-    ]
+    short["heads"] = [receipt_head(short, short["records"][-1])]
     r = verify_pack(resign(short, service), keys, heads=heads)  # even the service cannot cut the end
     assert failed(r) == ["head_sig"] and "client's head" in str(r)
 
@@ -197,19 +223,24 @@ def test_wrong_service_key(pack):
 
 
 def test_tampered_batch(pack, keys):
+    # The shared batch is changed and its receipts point at it (§7), so the batch's own hash matches.
+    entry = next(b for b in pack["batches"] if b["batch"]["seq"] == 1)
+    old = hash_json(entry["batch"])
+    entry["batch"]["server_time"] = "2020-01-01T00:00:00.000Z"
     for rec in pack["records"]:
-        if rec["receipt"]["batch"]["seq"] == 1:
-            rec["receipt"]["batch"]["server_time"] = "2020-01-01T00:00:00.000Z"
+        if rec["receipt"]["batch_hash"] == old:
+            rec["receipt"]["batch_hash"] = hash_json(entry["batch"])
     # batch 2 no longer links to it, and the records are now dated long after their batch
     assert failed(verify_pack(pack, keys)) == ["chain", "batch_sig", "batch_chain"]
 
 
 def test_forked_batch_chain(pack, keys, service):
     rc = pack["records"][-1]["receipt"]
-    b = dict(rc["batch"], prev="11" * 32)
-    rc["batch"] = b
+    b = dict(next(x for h, x in batch_entries(pack) if h == rc["batch_hash"]), prev="11" * 32)
     rc["batch_hash"] = hash_json(b)
-    rc["batch_sig"] = service.key.sign("batch", rc["batch_hash"])  # a service-signed fork
+    pack["batches"].append(
+        {"batch": b, "batch_sig": service.key.sign("batch", rc["batch_hash"])}
+    )  # a service-signed fork
     assert failed(verify_pack(pack, keys)) == ["batch_chain"]
 
 
@@ -268,9 +299,7 @@ def _ots(digest_hex, height=None):
 
 
 def _anchor(pack, service, height=None, ots_digest=None):
-    seqs = {}
-    for r in pack["records"]:
-        seqs[r["receipt"]["batch_hash"]] = r["receipt"]["batch"]["seq"]
+    seqs = {h: b["seq"] for h, b in batch_entries(pack)}
     batch_hashes = sorted(seqs, key=seqs.get)
     leaves = batch_hashes + [hash_json("other project batch")]
     root = merkle_root(leaves)

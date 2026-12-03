@@ -311,7 +311,7 @@ fn pinned_keys(tls: &ureq::tls::TlsConfig, offline: bool) -> Result<CrossCheck, 
 const NOT_PINNED_SET: &str = "service keys from --keys differ from the pinned set";
 
 /// True when the keys given are exactly the pinned set: the same entries (key id, public key,
-/// valid_from, valid_to) and the same revocations as the pinned file. Anything else, a retirement or a moved valid_from too,
+/// valid_from, valid_to, and the ML-DSA-65 key of a hybrid key) and the same revocations as the pinned file. Anything else, a retirement or a moved valid_from too,
 /// is a difference the result line names.
 fn is_pinned_set(text: &str) -> bool {
     let entries = |t: &str| {
@@ -319,7 +319,7 @@ fn is_pinned_set(text: &str) -> bool {
             let mut v: Vec<KeyFields> = d
                 .keys
                 .into_iter()
-                .map(|k| (k.key_id, k.public_key, k.valid_from, k.valid_to))
+                .map(|k| (k.key_id, k.public_key, k.valid_from, k.valid_to, k.pq_public_key))
                 .collect();
             v.sort();
             let mut r: Vec<String> = d.revoked.into_iter().map(|r| r.key_id).collect();
@@ -331,8 +331,8 @@ fn is_pinned_set(text: &str) -> bool {
     matches!((entries(text), entries(&pinned)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// One service key: (key id, public key, valid from, valid to).
-type KeyFields = (String, String, String, Option<String>);
+/// One service key: (key id, public key, valid from, valid to, ML-DSA-65 public key of a hybrid key).
+type KeyFields = (String, String, String, Option<String>, Option<String>);
 
 fn run() -> Result<bool, String> {
     let args = parse_args()?;

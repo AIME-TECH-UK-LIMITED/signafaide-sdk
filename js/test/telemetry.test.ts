@@ -139,7 +139,7 @@ describe("CLI events", () => {
   it("never fails the command", async () => {
     const pack = await exported();
     const keys = path.join(ctx.root, "k.json");
-    fs.writeFileSync(keys, JSON.stringify({ keys: [ctx.service.keyDoc] }));
+    fs.writeFileSync(keys, JSON.stringify(ctx.service.keysDocument()));
     process.env.SIGNAFAIDE_URL = await deadUrl(); // the event cannot be delivered
     const [code, out, err] = await cli("verify", pack, "--keys", keys);
     expect(code).toBe(0);

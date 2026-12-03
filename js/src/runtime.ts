@@ -177,6 +177,34 @@ export interface RunItem {
   disclosedSalt?: string;
 }
 
+/** Spec 1.2: the classical-key line is said once per process (`classicalKeyLine`). */
+let toldClassical = false;
+
+/** Forget that the classical-key line was said (tests: a new process). @internal */
+export function resetClassicalKeyNotice(): void {
+  toldClassical = false;
+}
+
+/** The one line for a classical-only agent key (Ed25519, made before 1.2): it is classical, and
+ * `signafaide keys rotate` makes it hybrid. */
+export function classicalKeyLine(agent: string, scope: KeyScope, keyId: string, given: boolean): string {
+  const rotate = `signafaide keys rotate --agent ${agent} --env ${scope === "live" ? "live" : "test"}`;
+  return given
+    ? `signafaide: agent ${agent}'s key ${keyId} (${agentKeyEnvName(agent, scope)}) is classical (Ed25519 only); to make it hybrid (Ed25519 + ML-DSA-65), run \`${rotate}\` where its key file is and store the new key in your secret store`
+    : `signafaide: agent ${agent}'s key ${keyId} is classical (Ed25519 only); run \`${rotate}\` to make it hybrid (Ed25519 + ML-DSA-65)`;
+}
+
+/** Print the classical-key line on stderr, the first time in this process only; never throws. */
+export function tellClassicalKey(agent: string, scope: KeyScope, keyId: string, given: boolean): void {
+  try {
+    if (toldClassical) return;
+    toldClassical = true;
+    console.error(classicalKeyLine(agent, scope, keyId, given));
+  } catch {
+    // a notice never stops recording
+  }
+}
+
 export class Recorder {
   readonly state: State;
   /** Tool-call checks (§8): the checks file, the held rule set and shared list. */
@@ -260,6 +288,12 @@ export class Recorder {
     const home = opts.home ?? temp;
     this.state = State.discover(home, opts.root);
     this.state.keyProvider = opts.keyProvider;
+    // Spec 1.2: a classical-only key says so, once per process; a quiet recorder says nothing, but
+    // the CLI's recorder (quiet for everything else) does.
+    this.state.onClassicalKey = (agent, scope, key, given) => {
+      if (this.quiet && this.via !== "cli") return;
+      tellClassicalKey(agent, scope, key.keyId, given);
+    };
     this.state.headFile = opts.headFile || process.env.SIGNAFAIDE_HEAD_FILE || undefined;
     this.onHead = opts.onHead;
     const envStop = process.env.SIGNAFAIDE_INSTANCE_STOP;
@@ -1166,7 +1200,7 @@ export class Recorder {
       if (!print) this.state.learnProject(apiKey, project, keyEnv);
     }
     const { key, doc } = this.state.newKeyFile(agent);
-    const reg = registration(project, keyEnv, agent, doc.public_key, doc.created);
+    const reg = registration(project, keyEnv, agent, doc.public_key, doc.created, doc.pq_public_key ?? null);
     const h = hashJson(reg);
     let resp;
     try {
@@ -1175,6 +1209,8 @@ export class Recorder {
         doc.public_key,
         doc.created,
         key.sign("register", h),
+        undefined,
+        doc.pq_public_key,
       );
     } catch (e) {
       if (e instanceof SignafaideError && e.code === "bad_signature") {
@@ -1208,13 +1244,21 @@ export class Recorder {
     const created = this.state.keyCreated(agent, scope) ?? nowIso;
     let validFrom = created > floor ? created : floor;
     if (validFrom > nowIso) validFrom = nowIso;
-    const reg = registration(project, env, agent, b64url(k.publicKey), validFrom);
+    const pq = k.pqPublicKey ? b64url(k.pqPublicKey) : null;
+    const reg = registration(project, env, agent, b64url(k.publicKey), validFrom, pq);
     const h = hashJson(reg);
     const retired = this.state.retiredKeys(agent, scope)[0]?.[0];
     const rotation = retired ? { key_id: retired.keyId, sig: retired.sign("rotate", h) } : undefined;
     let resp;
     try {
-      resp = await client.registerAgent(agent, reg.public_key, validFrom, k.sign("register", h), rotation);
+      resp = await client.registerAgent(
+        agent,
+        reg.public_key,
+        validFrom,
+        k.sign("register", h),
+        rotation,
+        pq ?? undefined,
+      );
     } catch (e) {
       if (e instanceof SignafaideError && e.permanent)
         throw this.explain(e, `${project}/${env}/${agent}`, k.keyId, k.keyId);

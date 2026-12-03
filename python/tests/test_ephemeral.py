@@ -17,7 +17,8 @@ def test_keys_create_print_registers_and_writes_nothing(recorder, service, monke
     assert main(["keys", "create", "--agent", "reconciler-0", "--env", "test", "--print"]) == 0
     out, err = capsys.readouterr()
     doc = json.loads(out)
-    assert list(doc) == ["agent", "key_id", "public_key", "private_key", "created"]
+    # Spec 1.2: a new key is hybrid, so its file also holds the ML-DSA-65 public key and seed.
+    assert list(doc) == ["agent", "key_id", "public_key", "private_key", "created", "pq_public_key", "pq_private_key"]
     assert "SIGNAFAIDE_AGENT_KEY_RECONCILER_0" in err and "no record was written" in err
     assert len(service.registrations) == before + 1
     assert not recorder.state.key_path("reconciler-0").exists()

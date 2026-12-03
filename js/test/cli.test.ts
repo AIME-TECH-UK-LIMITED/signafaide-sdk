@@ -142,7 +142,7 @@ describe("cli", () => {
     expect(JSON.parse(out).result).toBe("PASS");
 
     const keys = path.join(ctx.root, "keys.json");
-    fs.writeFileSync(keys, JSON.stringify({ keys: [ctx.service.keyDoc] }));
+    fs.writeFileSync(keys, JSON.stringify(ctx.service.keysDocument()));
     const data = JSON.parse(fs.readFileSync(pack, "utf8"));
     data.records[0].envelope.name = "other";
     fs.writeFileSync(pack, JSON.stringify(data));

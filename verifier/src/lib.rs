@@ -15,10 +15,12 @@ pub type BitcoinHeaders = BTreeMap<u64, std::result::Result<(String, String), St
 /// `key_id` (other fields are ignored).
 pub fn parse_keys_document(text: &str) -> Result<KeysDocument> {
     let v: serde_json::Value = serde_json::from_str(text).map_err(|e| Error::new(format!("keys: {e}")))?;
-    let doc = from_value::<KeysDocument>(&v).map_err(|e| Error::new(format!("keys: {e}")))?;
+    let mut doc = from_value::<KeysDocument>(&v).map_err(|e| Error::new(format!("keys: {e}")))?;
     for k in &doc.keys {
         k.validate().map_err(|e| Error::new(format!("keys: {e}")))?;
     }
+    // Spec 1.2: the ML-DSA-65 halves of hybrid keys (`pq_keys`, a sibling of `keys`).
+    signafaide_core::attach_pq_keys(&mut doc.keys, &doc.pq_keys).map_err(|e| Error::new(format!("keys: {e}")))?;
     Ok(doc)
 }
 

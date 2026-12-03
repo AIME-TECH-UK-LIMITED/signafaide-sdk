@@ -4,6 +4,26 @@ Notable changes to the signafAIde SDK: the TypeScript and Python packages, the M
 Every release shares one version number and is a git tag; changes to the spec (`spec/SPEC.md`) are noted with the release that made them.
 Records and packs written by a version verify with that version and later ones, unless an entry says otherwise.
 
+## v0.6.0 (unreleased)
+
+Spec 1.2: post-quantum signatures beside Ed25519. Records and packs written by 0.5.x and earlier verify with 0.6.0 unchanged (reported as classical only); packs, manifests and signatures from hybrid keys need 0.6.0 or later.
+
+- Hybrid keys: every key the SDK makes from now on (an agent's first key, `keys create`, `keys rotate`, a repair's new key) is an Ed25519 key with an ML-DSA-65 key (NIST FIPS 204) beside it, each from its own seed. It signs every item with both, over the same bytes, written `<Ed25519>.<ML-DSA-65>` in the same fields as before. A key made before 0.6.0 keeps signing classically until it is rotated; it is never rotated by itself. When the SDK or the CLI loads such a key it prints one line on stderr, once per process, that the key is classical and that `signafaide keys rotate` makes it hybrid (a quiet recorder prints nothing).
+- The ML-DSA-65 public key travels with the key: `pq_public_key` in the registration (`POST /v1/agents`), in the agent-key manifest (format `signafaide-agent-keys/2`, self-signed with both halves), in a pack's agent keys and in the key file; `pq_keys`, a sibling of `keys`, in the service keys document; `service_pq_keys` in a pack (format `signafaide-pack/2`). Anchors' `keys_hash` covers a hybrid service key's ML-DSA-65 key.
+- No downgrade: whether a key is hybrid comes from where the verifier learns the key, never from the signature. A hybrid key's signature without its ML-DSA-65 half, or with a bad one, fails in every verifier (Rust core and `signafaide-verify`, Python, TypeScript, the npm verifier); a key the customer's manifest and the pack disagree on fails its records.
+- A `signafaide-pack/2` holds each batch's and each receipt head's signature once, in `batches` and `receipt_heads`; its receipts refer to them by `batch_hash` and `head_hash`. A hybrid signature is about 4.4 KB, so a pack no longer repeats two of them per record. `signafaide-pack/1` packs are written exactly as before.
+- Every verifier reports the signature kinds of a pack: `signatures: records: <h> hybrid (Ed25519 + ML-DSA-65), <c> classical only (Ed25519); export statement: ...`, and `signatures` in `--json`. A classical-only record still passes.
+- Libraries: the Rust core uses RustCrypto `ml-dsa` 0.1.2, Python `cryptography` 48 or later (now the minimum). TypeScript uses Node's own ML-DSA-65 (`node:crypto`, OpenSSL) on Node 24.7 and later, and `@noble/post-quantum` 0.7.1 elsewhere (older Node, browsers, edge runtimes); both give the same keys and verify each other's signatures.
+- The service's security event export to a SIEM stays Ed25519 only, so each event still fits Splunk's default 10,000-byte event.
+- A pack's `service_pq_keys` holds only the service keys that made an ML-DSA-65 signature in it, so a hybrid key published ahead of the witness's switch leaves its packs `signafaide-pack/1`.
+- Every reader judges a pack the same way: `batches`, `receipt_heads` or `service_pq_keys` in a `/1` pack, even empty, an empty `service_pq_keys` in a `/2` pack, and a shared entry that cannot be written in JCS make it malformed; a record signature that is not the §1 form fails check 1 in the Rust core too.
+- base64url is read canonical only in Python and TypeScript too (unused trailing bits zero), as the Rust core always did: a public key or signature has exactly one spelling.
+- Python: on a `cryptography` build without ML-DSA-65 (one built against OpenSSL older than 3.5), making or using a hybrid key, rotating a key, or verifying a pack with ML-DSA-65 keys stops with one clear error naming the cause and the fix (the PyPI wheel, `cryptography>=48`); no classical key is made instead, a rotation leaves the old key in place, and classical keys keep recording.
+- Rust: `ml-dsa` is built with `zeroize`, so the ML-DSA-65 seed and expanded key (and those of a clone) are wiped when dropped, as the Ed25519 key already was.
+- TypeScript: `keysDocument(keys, revoked)` writes a key set read by `serviceKeySet` back as a keys document (`pq_keys` beside `keys`).
+- The drand round's BLS signature is drand's own and stays as drand signs it; it is only verified.
+- `spec/vectors.json` has a `hybrid` section (keys from seeds, a signature per domain, the cases that must fail, a registration, manifests, a keys document, a `keys_hash`), 4 hybrid pack variants and 23 hybrid tampered packs (6 for the shared batch and head signatures, 7 for the readers' agreement on malformed packs and non-canonical base64url).
+
 ## v0.5.9 (2026-11-24)
 
 Spec stays 1.1; records do not change. The skill and the plugin follow the Anthropic Software Directory Policy more closely.

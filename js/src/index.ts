@@ -189,7 +189,7 @@ export function checkHeld(rec: Recorder): {
           item,
           message: `no key ${r.key_id} for agent ${r.envelope.agent} on this machine`,
         });
-      else if (!verifySig(k.public_key, r.draft ? "draft" : "record", recordHash(r), r.sig))
+      else if (!verifySig(k.public_key, r.draft ? "draft" : "record", recordHash(r), r.sig, k.pq_public_key ?? null))
         failures.push({ check: "record_sig", item, message: "signature does not verify" });
       if (prev && (r.envelope.seq !== prev.envelope.seq + 1 || r.envelope.prev !== recordHash(prev)))
         failures.push({ check: "chain", item, message: "does not follow the held record before it" });
@@ -272,6 +272,7 @@ export async function verify(pack?: string | object | null, opts: VerifyOptions 
       public_key: k.public_key,
       valid_from: null,
       valid_to: k.retired,
+      ...(k.pq_public_key ? { pq_public_key: k.pq_public_key } : {}),
     }));
     const records: any[] = [];
     const chainIds: string[] = [];
@@ -323,6 +324,7 @@ export async function verify(pack?: string | object | null, opts: VerifyOptions 
         public_key: k.public_key,
         valid_from: k.created,
         valid_to: k.retired,
+        ...(k.pq_public_key ? { pq_public_key: k.pq_public_key } : {}),
       }));
       if (own.length) {
         agentKeys = own;

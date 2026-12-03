@@ -44,6 +44,10 @@ from .crypto import (
     sha256_hex,
     verify_inclusion,
     verify_sig,
+    sig_kind,
+    attach_pq_keys,
+    MlDsaUnavailable,
+    mldsa_available,
 )
 from .records import (
     AGENT_RE,
@@ -253,6 +257,15 @@ def clean_line(line: str) -> str:
     return _CONTROL.sub(lambda m: "\\u%04x" % ord(m.group()), line)
 
 
+def signatures_line(s: dict) -> str:
+    """``records: 2 hybrid (Ed25519 + ML-DSA-65), 1 classical only (Ed25519); export statement: hybrid`` (1.2)."""
+    export = {"hybrid": "hybrid", "classical_only": "classical only"}.get(s.get("export"), "not verified")
+    return (
+        f"records: {s['records_hybrid']} hybrid (Ed25519 + ML-DSA-65), {s['records_classical_only']} classical only "
+        f"(Ed25519); export statement: {export}"
+    )
+
+
 @dataclass
 class Report:
     checks: List[Check]
@@ -291,6 +304,9 @@ class Report:
     #: Rules in words (§7, §10.5, spec 1.1): each valid ``rule_sets`` entry, then each valid
     #: ``local_rules`` entry, in pack order. A report, never a failure.
     rules: List[dict] = field(default_factory=list)
+    #: Spec 1.2: the kinds of the pack's verified signatures, ``{records_hybrid,
+    #: records_classical_only, export}``; None for local state and an unreadable pack.
+    signatures: Optional[dict] = None
 
     @property
     def ok(self) -> bool:
@@ -348,6 +364,8 @@ class Report:
         out += [f"telemetry: {line}" for line in self.telemetry_lines()]
         out += [f"tool-call checks: {line}" for line in self.tool_checks_lines()]
         out += [f"rules: {line}" for line in self.rules_lines()]
+        if self.signatures is not None:
+            out.append(f"signatures: {signatures_line(self.signatures)}")
         out += self.after
         out += [f"BLOCKED {b}" for b in self.blocked]
         out.append(self.result_line)
@@ -403,6 +421,7 @@ class Report:
             "telemetry": self.telemetry,
             "tool_call_checks": self.tool_checks,
             "rules": self.rules,
+            "signatures": self.signatures,
             **({"not_yet": self.after} if self.after else {}),
             **({"blocked": self.blocked} if self.blocked else {}),
         }
@@ -506,9 +525,15 @@ def load_service_keys(src: Any) -> List[dict]:
     if not isinstance(keys, list):
         raise ValueError('service keys must be {"keys": [...]} as served at /.well-known/signafaide-keys.json')
     for k in keys:
-        errs = key_entry_errors(k)
+        errs = key_entry_errors(k, pq_ok=not isinstance(src, dict))
         if errs:
             raise ValueError("keys: " + "; ".join(errs))
+    if isinstance(src, dict):
+        # Spec 1.2: the ML-DSA-65 halves of hybrid keys, a sibling of `keys` (§5).
+        try:
+            return attach_pq_keys(src)
+        except ValueError as e:
+            raise ValueError(f"keys: {e}") from None
     return keys
 
 
@@ -613,6 +638,15 @@ def verify_pack(
     why = _pack_errors(pack)
     if why:
         return _malformed(why, independent)
+    # A pack with ML-DSA-65 keys (1.2) cannot be checked without ML-DSA-65: say so, rather than fail
+    # its hybrid signatures as if they were bad.
+    if not mldsa_available() and (
+        "service_pq_keys" in pack
+        or any("pq_public_key" in k for k in pack["agent_keys"])
+        or any(k.get("pq_public_key") for k in (service_keys or []))
+        or any(k.get("pq_public_key") for k in (agent_keys or []))
+    ):
+        raise MlDsaUnavailable()
     warnings = []
     if service_keys is None:
         if not trust_embedded_keys or by_service:
@@ -622,13 +656,14 @@ def verify_pack(
         warnings.append(
             "service keys were taken from the pack itself (--trust-embedded-keys); this does not prove the service signed it"
         )
-        service_keys = pack["service_keys"]
+        service_keys = attach_pq_keys({"keys": pack["service_keys"], "pq_keys": pack.get("service_pq_keys", [])})
     for src, what in ((service_src, "service"), (agent_src, "agent")):
         if src == PLAIN_HTTP:
             warnings.append(
                 f"{what} keys were fetched over plain http, which anyone on the network path can alter: not independent"
             )
     not_independent = False
+    pq_conflicts: List[str] = []
     if agent_keys is not None and not by_service:
         keys = []
         for e in agent_keys:
@@ -642,6 +677,13 @@ def verify_pack(
                 ),
                 None,
             )
+            # 1.2: a key is hybrid when either source gives its ML-DSA-65 half (a source can only make
+            # the rule stricter); two different halves for one key fail its records (check 3).
+            mine, theirs = e.get("pq_public_key"), (held or {}).get("pq_public_key")
+            if mine is not None and theirs is not None and mine != theirs:
+                pq_conflicts.append(e["key_id"])
+                continue
+            pq = mine if mine is not None else theirs
             keys.append(
                 {
                     "agent": e["agent"],
@@ -649,6 +691,7 @@ def verify_pack(
                     "public_key": e["public_key"],
                     "valid_from": e["valid_from"],
                     "valid_to": _earliest(e.get("valid_to"), held["valid_to"] if held else None),
+                    **({"pq_public_key": pq} if pq is not None else {}),
                 }
             )
     else:
@@ -679,9 +722,13 @@ def verify_pack(
         export_sig=pack["export_sig"],
     )
     v.project_name = pack.get("project_name")
+    v.pq_conflicts = pq_conflicts
     v.rule_sets = pack.get("rule_sets")
     v.local_rules = pack.get("local_rules")
-    checks = v.run(pack["records"], pack["anchors"])
+    # 1.2: a /2 pack's receipts name their shared batch and head (§7); each record is checked
+    # with its full receipt.
+    records, v.unresolved = full_records(pack)
+    checks = v.run(records, pack["anchors"])
     return Report(
         checks,
         pack["project"],
@@ -698,6 +745,7 @@ def verify_pack(
         telemetry=v.telemetry,
         tool_checks=v.tool_checks,
         rules=v.rules,
+        signatures=v.signatures(),
     )
 
 
@@ -768,6 +816,7 @@ def verify_local(
             "public_key": k["public_key"],
             "valid_from": None,
             "valid_to": k.get("retired"),
+            **({"pq_public_key": k["pq_public_key"]} if k.get("pq_public_key") else {}),
         }
         for k in state.agent_public_keys()
     ]
@@ -826,11 +875,16 @@ def _is_u64(x: Any) -> bool:
     return isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 2**64
 
 
+PACK_FORMAT = "signafaide-pack/1"
+#: The pack format when any key in it is hybrid (spec 1.2); a reader of 1.2 takes both.
+PACK_FORMAT_2 = "signafaide-pack/2"
+
+
 def _pack_errors(pack: Any) -> Optional[str]:
     if not isinstance(pack, dict):
         return "the pack is not a JSON object"
-    if pack.get("format") != "signafaide-pack/1":
-        return f"format is '{pack.get('format')}', expected 'signafaide-pack/1'"
+    if pack.get("format") not in (PACK_FORMAT, PACK_FORMAT_2):
+        return f"format is '{pack.get('format')}', expected '{PACK_FORMAT}' or '{PACK_FORMAT_2}'"
     fields = (
         "format",
         "generated",
@@ -847,7 +901,11 @@ def _pack_errors(pack: Any) -> Optional[str]:
     for k in fields:
         if k not in pack:
             return f"missing field `{k}`"
-    extra = sorted(set(pack) - set(fields) - {"project_name", "rule_sets", "local_rules"})
+    extra = sorted(
+        set(pack)
+        - set(fields)
+        - {"project_name", "rule_sets", "local_rules", "service_pq_keys", "batches", "receipt_heads"}
+    )
     if extra:
         return f"unknown field `{extra[0]}`"
     if "project_name" in pack:
@@ -882,6 +940,20 @@ def _pack_errors(pack: Any) -> Optional[str]:
         errs = key_entry_errors(k, agent=True)
         if errs:
             return errs[0]
+    if "service_pq_keys" in pack and (not isinstance(pack["service_pq_keys"], list) or not pack["service_pq_keys"]):
+        return "`service_pq_keys` must be a list of entries when present"
+    hybrid = "service_pq_keys" in pack or any("pq_public_key" in k for k in pack["agent_keys"])
+    if hybrid and pack["format"] == PACK_FORMAT:
+        return f"a {PACK_FORMAT} pack holds no ML-DSA-65 keys ({PACK_FORMAT_2} does)"
+    if pack["format"] == PACK_FORMAT and ("batches" in pack or "receipt_heads" in pack):
+        return f"a {PACK_FORMAT} pack has no batches or receipt_heads (its receipts hold them)"
+    why = shared_entries(pack)[0]
+    if why:
+        return why
+    try:
+        attach_pq_keys({"keys": pack["service_keys"], "pq_keys": pack.get("service_pq_keys", [])})
+    except ValueError as e:
+        return str(e)
     f = pack["filter"]
     if not isinstance(f, dict) or set(f) != {"agents", "from", "to"}:
         return "filter is {agents, from, to}"
@@ -896,6 +968,91 @@ def _pack_errors(pack: Any) -> Optional[str]:
         if _signed_head_errors(sh):
             return "heads holds an invalid head"
     return None
+
+
+_SHARED = (("batches", "batch", "batch_sig", "batch_hash"), ("receipt_heads", "head", "head_sig", "head_hash"))
+
+
+def shared_entries(pack: dict) -> Tuple[Optional[str], Dict[str, dict], Dict[str, dict]]:
+    """1.2: a ``signafaide-pack/2``'s shared ``batches`` and ``receipt_heads`` by the hash of their
+    batch and head, and why they are malformed (§7): each entry is exactly ``{batch, batch_sig}`` or
+    ``{head, head_sig}`` and held once. An entry no receipt names is not used."""
+    out: List[Dict[str, dict]] = []
+    for name, item, sig, _ in _SHARED:
+        entries = pack.get(name, [])
+        if not isinstance(entries, list):
+            return f"`{name}` must be a list", {}, {}
+        idx: Dict[str, dict] = {}
+        for e in entries:
+            if not (isinstance(e, dict) and set(e) == {item, sig} and isinstance(e[sig], str)):
+                return f"a {name} entry is {{{item}, {sig}}}", {}, {}
+            try:
+                h = hash_json(e[item])
+            except (ValueError, TypeError) as err:
+                return f"a {name} entry cannot be read: {err}", {}, {}
+            if h in idx:
+                return f"{name} holds the same {item} twice", {}, {}
+            idx[h] = e
+        out.append(idx)
+    return None, out[0], out[1]
+
+
+def full_records(pack: dict) -> Tuple[list, Dict[int, str]]:
+    """The pack's records with full receipts (§3.4), and why a record has none (check 1): a /1
+    pack's as they are; in a /2 pack each receipt's ``batch_hash`` and ``head_hash`` replaced by the
+    shared entries they name (§7)."""
+    if pack["format"] != PACK_FORMAT_2:
+        return pack["records"], {}
+    _, batches, heads = shared_entries(pack)
+    out: list = []
+    errors: Dict[int, str] = {}
+    for i, r in enumerate(pack["records"]):
+        rc = r.get("receipt") if isinstance(r, dict) else None
+        if not isinstance(rc, dict):
+            out.append(r)
+            continue
+        held = [k for k in ("batch", "batch_sig", "head", "head_sig") if k in rc]
+        bh, hh = rc.get("batch_hash"), rc.get("head_hash")
+        if held:
+            errors[i] = f"a {PACK_FORMAT_2} receipt names its batch and head by hash and holds no {held[0]}"
+        elif not isinstance(bh, str) or bh not in batches:
+            errors[i] = f"receipt.batch_hash '{bh if isinstance(bh, str) else ''}' names no entry of batches"
+        elif not isinstance(hh, str):
+            errors[i] = "receipt.head_hash is missing"
+        elif hh not in heads:
+            errors[i] = f"receipt.head_hash '{hh}' names no entry of receipt_heads"
+        if i in errors:
+            out.append(r)
+            continue
+        full = {k: v for k, v in rc.items() if k != "head_hash"}
+        full.update(batches[bh])
+        full.update(heads[hh])
+        out.append({**r, "receipt": full})
+    return out, errors
+
+
+def compact_pack(pack: dict) -> dict:
+    """1.2 (§7): a ``signafaide-pack/2`` with its receipts in their shared form (each batch and
+    receipt head once, in order of the first record that names it); a /1 pack as it is."""
+    if pack.get("format") != PACK_FORMAT_2:
+        return pack
+    lists: Dict[str, list] = {"batches": [], "receipt_heads": []}
+    seen: Dict[Tuple[str, str], str] = {}
+    records = []
+    for r in pack["records"]:
+        rc = dict(r["receipt"])
+        for name, item, sig, ref in _SHARED:
+            v, s = rc.pop(item), rc.pop(sig)
+            h = hash_json(v)
+            if (item, h) in seen and seen[(item, h)] != s:
+                raise ValueError(f"two receipts give the {item} {h} different signatures")
+            if (item, h) not in seen:
+                seen[(item, h)] = s
+                lists[name].append({item: v, sig: s})
+            if ref == "head_hash":
+                rc[ref] = h
+        records.append({**r, "receipt": rc})
+    return {**pack, **lists, "records": records}
 
 
 def _malformed(why: str, independent: Dict[str, bool]) -> Report:
@@ -950,7 +1107,13 @@ def service_keys_hash(keys: List[dict], created_ms: int) -> str:
     """``keys_hash`` (§4): the service keys with ``valid_from <= created``, as
     ``{key_id, public_key, valid_from}``, ordered by ``valid_from`` then ``key_id``."""
     lst = [
-        {"key_id": k["key_id"], "public_key": k["public_key"], "valid_from": k["valid_from"]}
+        {
+            "key_id": k["key_id"],
+            "public_key": k["public_key"],
+            "valid_from": k["valid_from"],
+            # 1.2: only for a hybrid key, so a classical key history hashes exactly as before.
+            **({"pq_public_key": k["pq_public_key"]} if k.get("pq_public_key") else {}),
+        }
         for k in keys
         if _epoch_ms(k.get("valid_from")) is not None and _epoch_ms(k["valid_from"]) <= created_ms
     ]
@@ -1025,6 +1188,14 @@ class _Verifier:
         self.bitcoin = bitcoin
         self.not_independent = not_independent
         self.generated, self.export_sig = generated, export_sig
+        # Spec 1.2: the kinds of verified signatures, for the report's `signatures`.
+        self.client_kinds: Dict[int, str] = {}
+        self.batch_kinds: Dict[Tuple[str, str], str] = {}
+        self.export_kind: Optional[str] = None
+        self.pq_conflicts: List[str] = []
+        # 1.2: why a /2 pack's record could not be given its full receipt, by index (check 1).
+        self.unresolved: Dict[int, str] = {}
+        self.recs: list = []
         self.generated_ms = _epoch_ms(generated) if generated else None
         self.from_ms = _epoch_ms(self.filter["from"]) if self.filter["from"] is not None else None
         self.to_ms = _epoch_ms(self.filter["to"]) if self.filter["to"] is not None else None
@@ -1064,13 +1235,31 @@ class _Verifier:
         return self.to_ms is not None and (s is None or s + MAX_CLOCK_SKEW_MS >= self.to_ms)
 
     def any_key(self, domain: str, h: str, sig: Any, at: Any) -> bool:
+        return self.any_key_kind(domain, h, sig, at) is not None
+
+    def any_key_kind(self, domain: str, h: str, sig: Any, at: Any) -> Optional[str]:
+        """The kind of the signature (``hybrid`` or ``classical_only``) when a key active at ``at``
+        and not revoked verifies it, else None."""
         t = _ms(at)
-        return any(
-            k.get("key_id") not in self.revoked
-            and _active(k, t)
-            and verify_sig(k.get("public_key", ""), domain, h, sig)
-            for k in self.service_keys or []
-        )
+        for k in self.service_keys or []:
+            if k.get("key_id") in self.revoked or not _active(k, t):
+                continue
+            kind = sig_kind(k.get("public_key", ""), domain, h, sig, k.get("pq_public_key"))
+            if kind is not None:
+                return kind
+        return None
+
+    def signatures(self) -> dict:
+        """Spec 1.2: per record, its client signature and its batch signature; and the export's."""
+        out = {"records_hybrid": 0, "records_classical_only": 0, "export": self.export_kind}
+        for _, r, h in self.recs:
+            client = self.client_kinds.get(id(r))
+            rc = r.get("receipt")
+            batch = self.batch_kinds.get((rc["batch_hash"], rc["batch_sig"])) if isinstance(rc, dict) else None
+            if client is None or batch is None:
+                continue
+            out["records_hybrid" if client == batch == "hybrid" else "records_classical_only"] += 1
+        return out
 
     def run(self, raw_records: list, anchors: list, chain_ids: Optional[List[str]] = None) -> List[Check]:
         a = self.acc
@@ -1093,6 +1282,8 @@ class _Verifier:
             a[1].notes.append(f"{len(recs) - len(shipped)} not yet shipped (no receipt)")
 
         # 3. client signatures
+        for kid in self.pq_conflicts:
+            a[2].fail(f"agent key {kid}", "the agent keys and the pack give different ML-DSA-65 keys for it")
         for label, r, h in recs:
             a[2].checked += 1
             err = self.client_sig(r, h)
@@ -1131,6 +1322,9 @@ class _Verifier:
         recs = []
         for i, r in enumerate(raw):
             self.acc[0].checked += 1
+            if i in self.unresolved:
+                self.acc[0].fail(f"record[{i}]", self.unresolved[i])
+                continue
             # A local draft (§8): no project or env yet, signed over domain `draft`.
             draft = self.local and isinstance(r, dict) and r.get("draft") is True
             errs = draft_errors(r) if draft else record_errors(r)
@@ -1198,8 +1392,16 @@ class _Verifier:
             server = r["receipt"]["batch"]["server_time"]
             if _ms(server) >= _ms(k["valid_to"]):
                 return f"key {k['key_id']} was revoked at {k['valid_to']}, before the service received this record at {server}"
-        if not verify_sig(k["public_key"], "draft" if self.local and r.get("draft") is True else "record", h, r["sig"]):
+        kind = sig_kind(
+            k["public_key"],
+            "draft" if self.local and r.get("draft") is True else "record",
+            h,
+            r["sig"],
+            k.get("pq_public_key"),
+        )
+        if kind is None:
             return "signature does not verify"
+        self.client_kinds[id(r)] = kind
         return None
 
     # 4
@@ -1356,8 +1558,10 @@ class _Verifier:
                 acc.fail(item, f"batch hashes to {computed}, receipt says {rc['batch_hash']}")
             try:
                 k = self.service_key(rc["service_key_id"], rc["batch"]["server_time"])
-                if not verify_sig(k["public_key"], "batch", computed, rc["batch_sig"]):
+                kind = sig_kind(k["public_key"], "batch", computed, rc["batch_sig"], k.get("pq_public_key"))
+                if kind is None:
                     raise ValueError("signature does not verify")
+                self.batch_kinds[(rc["batch_hash"], rc["batch_sig"])] = kind
             except ValueError as e:
                 acc.fail(item, f"batch_sig: {e}")
             batches[(rc["batch"]["seq"], computed)] = rc
@@ -1389,7 +1593,7 @@ class _Verifier:
             gh = hash_json(g)
             try:
                 k = self.service_key(rc["service_key_id"], g["server_time"])
-                if not verify_sig(k["public_key"], "ruling", gh, sig):
+                if not verify_sig(k["public_key"], "ruling", gh, sig, k.get("pq_public_key")):
                     raise ValueError("signature does not verify")
             except ValueError as e:
                 acc.fail(item, f"ruling_sig: {e}")
@@ -1461,7 +1665,7 @@ class _Verifier:
                 seen.add((hh, rc["head_sig"]))
                 try:
                     k = self.service_key(rc["service_key_id"], rc["head"]["server_time"])
-                    if not verify_sig(k["public_key"], "head", hh, rc["head_sig"]):
+                    if not verify_sig(k["public_key"], "head", hh, rc["head_sig"], k.get("pq_public_key")):
                         raise ValueError("signature does not verify")
                 except ValueError as e:
                     acc.fail(item, f"head_sig: {e}")
@@ -1483,8 +1687,10 @@ class _Verifier:
                     **({"project_name": self.project_name} if self.project_name is not None else {}),
                     **({"rule_sets": self.rule_sets} if self.rule_sets is not None else {}),
                 }
-                ok = self.any_key("export", hash_json(export_statement(stmt)), self.export_sig, self.generated)
-                if not ok:
+                self.export_kind = self.any_key_kind(
+                    "export", hash_json(export_statement(stmt)), self.export_sig, self.generated
+                )
+                if self.export_kind is None:
                     acc.fail(
                         "export statement",
                         "export_sig does not verify with any service key active at generated: the pack's filter, heads, "

@@ -23,6 +23,8 @@ from signafaide.crypto import (
     key_id,
     merkle_root,
     verify_sig,
+    pq_keys_of,
+    strip_pq,
 )
 from signafaide.records import now, parse_time, record_errors, record_hash, registration
 
@@ -39,12 +41,16 @@ def _rfc3339(t: float) -> str:
 
 class FakeService:
     def __init__(self):
+        # A 1.2 witness: its key is hybrid (Ed25519 and ML-DSA-65); the keys document lists the
+        # ML-DSA-65 half in `pq_keys` (§5). An entry here may carry `pq_public_key`; it is split out
+        # when served.
         self.key = SigningKey.generate()
         self.key_doc = {
             "key_id": self.key.key_id,
             "public_key": b64url(self.key.public_key),
             "valid_from": "2020-01-01T00:00:00.000Z",
             "valid_to": None,
+            "pq_public_key": b64url(self.key.pq_public_key),
         }
         self.extra_keys = []  # more keys served after key_doc (a rotation in progress)
         self.revoked = None  # the served `revoked` list (§5), when set
@@ -125,15 +131,22 @@ class FakeService:
 
     # --- routing --------------------------------------------------------------
 
+    def keys_document(self, entries=None, revoked=None):
+        """The keys document (§5) of these entries (default: the key the witness signs with), each
+        hybrid key's ML-DSA-65 half in `pq_keys` (1.2)."""
+        entries = [self.key_doc] if entries is None else entries
+        return {
+            "keys": strip_pq(entries),
+            **({} if revoked is None else {"revoked": revoked}),
+            **({"pq_keys": pq_keys_of(entries)} if pq_keys_of(entries) else {}),
+        }
+
     def route(self, method, path, query, body, auth):
         self.calls.append((method, path))
         if method == "GET" and path == "/healthz":
             return 200, "ok"
         if method == "GET" and path == "/.well-known/signafaide-keys.json":
-            return 200, {
-                "keys": [self.key_doc, *self.extra_keys],
-                **({} if self.revoked is None else {"revoked": self.revoked}),
-            }
+            return 200, self.keys_document([self.key_doc, *self.extra_keys], self.revoked)
         if method == "POST" and path == "/v1/sandbox":
             self.sandbox_n += 1
             key = "sfa_test_" + f"{self.sandbox_n:032d}"
@@ -290,8 +303,9 @@ class FakeService:
                     "invalid_record",
                     f"valid_from {body['valid_from']} is ahead of the service clock ({now()}): the client's clock is ahead.",
                 )
-            h = hash_json(registration(prj["project"], prj["env"], body["name"], pk, body.get("valid_from") or ""))
-            if not verify_sig(pk, "register", h, body.get("proof") or ""):
+            pq = body.get("pq_public_key")
+            h = hash_json(registration(prj["project"], prj["env"], body["name"], pk, body.get("valid_from") or "", pq))
+            if not verify_sig(pk, "register", h, body.get("proof") or "", pq):
                 return err(
                     400,
                     "bad_signature",
@@ -302,7 +316,11 @@ class FakeService:
             if active and kid not in ag:
                 rot = body.get("rotation") or {}
                 if rot.get("key_id") not in active or not verify_sig(
-                    active[rot["key_id"]]["public_key"], "rotate", h, rot.get("sig") or ""
+                    active[rot["key_id"]]["public_key"],
+                    "rotate",
+                    h,
+                    rot.get("sig") or "",
+                    active[rot["key_id"]].get("pq_public_key"),
                 ):
                     return err(
                         400,
@@ -329,6 +347,7 @@ class FakeService:
                     "public_key": pk,
                     "valid_from": body["valid_from"],
                     "valid_to": None,
+                    **({"pq_public_key": pq} if pq is not None else {}),
                 },
             )
             retired = [
@@ -450,7 +469,7 @@ class FakeService:
                     "bad_signature",
                     f"time {env['time']} is before key {r['key_id']} was made (valid from {key['valid_from']}).",
                 )
-            if not verify_sig(key["public_key"], "record", h, r["sig"]):
+            if not verify_sig(key["public_key"], "record", h, r["sig"], key.get("pq_public_key")):
                 return err(
                     400, "bad_signature", "The record signature does not verify; sign record_hash with domain 'record'."
                 )
@@ -740,21 +759,34 @@ class FakeService:
         recs.sort(key=lambda r: (r["envelope"]["agent"], r["envelope"]["seq"]))
         # Heads of the agents with records in the pack only (§7).
         agents = sorted({r["envelope"]["agent"] for r in recs})
+        agent_keys = [k for a in agents for k in prj["agents"].get(a, {}).values()]
+        # A pack with any ML-DSA-65 key is signafaide-pack/2 (1.2).
+        hybrid = bool(pq_keys_of([self.key_doc])) or any("pq_public_key" in k for k in agent_keys)
+        # A /2 pack holds each batch and receipt head once (§7); compact_pack leaves a /1 as it is.
+        from signafaide.verifier import compact_pack
+
         return self.sign_export(
-            {
-                "format": "signafaide-pack/1",
-                "generated": now(),
-                "project": prj["project"],
-                "env": prj["env"],
-                "service_keys": [self.key_doc],
-                "agent_keys": [k for a in agents for k in prj["agents"].get(a, {}).values()],
-                "filter": {"agents": [agent] if agent else None, "from": from_, "to": to},
-                "heads": [prj["heads"][a] for a in agents if a in prj["heads"]],
-                "records": recs,
-                "anchors": [],
-                # The signed rule set versions (§7): every version this project holds, in version order.
-                **({"rule_sets": list(self.rule_items[prj["project"]])} if self.rule_items.get(prj["project"]) else {}),
-            }
+            compact_pack(
+                {
+                    "format": "signafaide-pack/1" if not hybrid else "signafaide-pack/2",
+                    "generated": now(),
+                    "project": prj["project"],
+                    "env": prj["env"],
+                    "service_keys": strip_pq([self.key_doc]),
+                    **({"service_pq_keys": pq_keys_of([self.key_doc])} if pq_keys_of([self.key_doc]) else {}),
+                    "agent_keys": agent_keys,
+                    "filter": {"agents": [agent] if agent else None, "from": from_, "to": to},
+                    "heads": [prj["heads"][a] for a in agents if a in prj["heads"]],
+                    "records": recs,
+                    "anchors": [],
+                    # The signed rule set versions (§7): every version this project holds, in version order.
+                    **(
+                        {"rule_sets": list(self.rule_items[prj["project"]])}
+                        if self.rule_items.get(prj["project"])
+                        else {}
+                    ),
+                }
+            )
         )
 
     def sign_export(self, pack):

@@ -295,7 +295,7 @@ def test_the_mockup_session(flow, capsys):
     assert sorted(x.name for x in d.iterdir()) == ["agent-keys.json", "content.jsonl", "head.json", "pack.json"]
     r = verify(
         d / "pack.json",
-        keys={"keys": [service.key_doc]},
+        keys=service.keys_document(),
         agent_keys=d / "agent-keys.json",
         head=d / "head.json",
         content=d / "content.jsonl",

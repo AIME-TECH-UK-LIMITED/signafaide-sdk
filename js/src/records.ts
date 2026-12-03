@@ -9,6 +9,8 @@ import {
   hashJson,
   keyId,
   newSalt,
+  sigShapeOk,
+  validPqPublicKey,
   verifySig,
   type SigningKey,
 } from "./crypto.js";
@@ -34,6 +36,8 @@ export const ENVELOPE_FIELDS = [
 export const DRAFT_FIELDS = ["v", "kind", "agent", "seq", "prev", "time", "name", "content_hash", "ref"] as const;
 export const API_KEY_RE = /^sfa_(test|live)_[0-9A-Za-z]{32}$/;
 export const AGENT_KEYS_FORMAT = "signafaide-agent-keys/1";
+/** The manifest format when any key in it is hybrid (spec 1.2); readers take both. */
+export const AGENT_KEYS_FORMAT_2 = "signafaide-agent-keys/2";
 /** A record's time may be at most this far after its batch's server_time (§2.2). */
 export const MAX_CLOCK_SKEW_MS = 300_000;
 export const AGENT_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -287,13 +291,8 @@ export function recordErrors(rec: unknown): string[] {
   if ("disclosed_salt" in r && (typeof r.disclosed_salt !== "string" || !SALT_RE.test(r.disclosed_salt)))
     errs.push("disclosed_salt must be 32 lowercase hex");
   if (typeof r.key_id !== "string" || !KEY_ID_RE.test(r.key_id)) errs.push("key_id must be 16 lowercase hex");
-  let sigOk = false;
-  try {
-    sigOk = b64urlDecode(r.sig as string).length === 64;
-  } catch {
-    sigOk = false;
-  }
-  if (!sigOk) errs.push("sig must be a base64url Ed25519 signature");
+  if (!sigShapeOk(r.sig))
+    errs.push("sig must be a base64url Ed25519 signature, or one and a base64url ML-DSA-65 signature joined by '.'");
   if ("content" in r && (!r.content || typeof r.content !== "object" || Array.isArray(r.content)))
     errs.push("content must be a JSON object");
   if ("salt" in r && (typeof r.salt !== "string" || !SALT_RE.test(r.salt))) errs.push("salt must be 32 lowercase hex");
@@ -473,13 +472,8 @@ export function draftErrors(rec: unknown): string[] {
   if (r.draft !== true) errs.push("draft must be true");
   if (typeof r.key_id !== "string" || !KEY_ID_RE.test(r.key_id))
     errs.push("key_id must be 16 lowercase hex (an unsigned draft from an older SDK cannot be verified)");
-  let sigOk = false;
-  try {
-    sigOk = b64urlDecode(r.sig as string).length === 64;
-  } catch {
-    sigOk = false;
-  }
-  if (!sigOk) errs.push("sig must be a base64url Ed25519 signature");
+  if (!sigShapeOk(r.sig))
+    errs.push("sig must be a base64url Ed25519 signature, or one and a base64url ML-DSA-65 signature joined by '.'");
   if ("content" in r && (!r.content || typeof r.content !== "object" || Array.isArray(r.content)))
     errs.push("content must be a JSON object");
   if ("salt" in r && (typeof r.salt !== "string" || !SALT_RE.test(r.salt))) errs.push("salt must be 32 lowercase hex");
@@ -516,9 +510,17 @@ export function signDraft(
   });
 }
 
-/** A service key (§5) or, with `agent`, a pack's agent key: exact fields, valid times. */
-export function keyEntryErrors(k: unknown, agent = false): string[] {
+/** A service key (§5) or, with `agent`, a pack's agent key: exact fields, valid times. A pack's agent
+ * key may hold `pq_public_key` (1.2, a hybrid key); a service key entry in a keys document never does
+ * (its ML-DSA-65 half is in `pq_keys`), except in a key list this SDK already read (`pqOk`). */
+export function keyEntryErrors(k: unknown, agent = false, pqOk = false): string[] {
   const fields = ["key_id", "public_key", "valid_from", "valid_to", ...(agent ? ["agent"] : [])];
+  if ((agent || pqOk) && k && typeof k === "object" && "pq_public_key" in k) {
+    const { pq_public_key, ...rest } = k as Record<string, unknown>;
+    if (!validPqPublicKey(pq_public_key))
+      return [`key ${String(rest.key_id)}: pq_public_key is not an ML-DSA-65 public key`];
+    k = rest;
+  }
   if (!sameKeys(k, fields)) return ["key fields are " + [...fields].sort().join(", ")];
   if (!fields.filter((f) => f !== "valid_to").every((f) => typeof k[f] === "string"))
     return ["key fields must be strings"];
@@ -527,8 +529,24 @@ export function keyEntryErrors(k: unknown, agent = false): string[] {
   return [];
 }
 
-export function registration(project: string, env: string, agent: string, publicKey: string, validFrom: string) {
-  return { project, env, agent, public_key: publicKey, valid_from: validFrom };
+/** A §2.4 registration; `pq_public_key` (1.2) only for a hybrid key, so a classical key's
+ * registration hashes exactly as before. */
+export function registration(
+  project: string,
+  env: string,
+  agent: string,
+  publicKey: string,
+  validFrom: string,
+  pqPublicKey: string | null = null,
+): { project: string; env: string; agent: string; public_key: string; valid_from: string; pq_public_key?: string } {
+  return {
+    project,
+    env,
+    agent,
+    public_key: publicKey,
+    valid_from: validFrom,
+    ...(pqPublicKey !== null ? { pq_public_key: pqPublicKey } : {}),
+  };
 }
 
 export interface AgentKeyEntry {
@@ -539,6 +557,8 @@ export interface AgentKeyEntry {
   /** When a retired key was retired (the service's time, §2.4); null for a current key. */
   valid_to: string | null;
   sig: string;
+  /** The ML-DSA-65 public key of a hybrid key (1.2), covered by the self-signature. */
+  pq_public_key?: string;
 }
 
 /** A self-signed agent-key manifest entry (§2.5). */
@@ -548,22 +568,40 @@ export function manifestEntry(
   validFrom: string,
   validTo: string | null = null,
 ): AgentKeyEntry {
-  const e = { agent, key_id: key.keyId, public_key: b64url(key.publicKey), valid_from: validFrom, valid_to: validTo };
+  const e = {
+    agent,
+    key_id: key.keyId,
+    public_key: b64url(key.publicKey),
+    valid_from: validFrom,
+    valid_to: validTo,
+    ...(key.pqPublicKey ? { pq_public_key: b64url(key.pqPublicKey) } : {}),
+  };
   return { ...e, sig: key.sign("agent_key", hashJson(e)) };
+}
+
+/** `signafaide-agent-keys/2` when any entry is hybrid, else `/1` (written as before 1.2). */
+export function manifestFormat(entries: { pq_public_key?: string }[]): string {
+  return entries.some((e) => "pq_public_key" in e) ? AGENT_KEYS_FORMAT_2 : AGENT_KEYS_FORMAT;
 }
 
 /** Problems with an agent-key manifest (§2.5), self-signatures included. */
 export function manifestErrors(doc: any): string[] {
   if (!sameKeys(doc, ["format", "keys"]) || !Array.isArray(doc.keys))
     return ['agent keys must be {"format": "signafaide-agent-keys/1", "keys": [...]}'];
-  if (doc.format !== AGENT_KEYS_FORMAT) return [`format is '${doc.format}', expected '${AGENT_KEYS_FORMAT}'`];
+  if (doc.format !== AGENT_KEYS_FORMAT && doc.format !== AGENT_KEYS_FORMAT_2)
+    return [`format is '${doc.format}', expected '${AGENT_KEYS_FORMAT}' or '${AGENT_KEYS_FORMAT_2}'`];
+  const base = ["agent", "key_id", "public_key", "valid_from", "valid_to", "sig"];
   for (const e of doc.keys) {
     if (
-      !sameKeys(e, ["agent", "key_id", "public_key", "valid_from", "valid_to", "sig"]) ||
+      !(sameKeys(e, base) || sameKeys(e, [...base, "pq_public_key"])) ||
       !Object.entries(e).every(([k, v]) => typeof v === "string" || (k === "valid_to" && v === null))
     ) {
-      return ["each agent key is {agent, key_id, public_key, valid_from, valid_to, sig}"];
+      return ["each agent key is {agent, key_id, public_key, valid_from, valid_to, sig, pq_public_key?}"];
     }
+    if ("pq_public_key" in e && doc.format === AGENT_KEYS_FORMAT)
+      return [`a '${AGENT_KEYS_FORMAT}' manifest holds no ML-DSA-65 keys ('${AGENT_KEYS_FORMAT_2}' does)`];
+    if ("pq_public_key" in e && !validPqPublicKey(e.pq_public_key))
+      return [`key ${e.key_id}: pq_public_key is not an ML-DSA-65 public key`];
     if (!AGENT_RE.test(e.agent)) return [`agent ${e.agent} is not a valid agent name`];
     try {
       const pk = b64urlDecode(e.public_key);
@@ -579,8 +617,9 @@ export function manifestErrors(doc: any): string[] {
       public_key: e.public_key,
       valid_from: e.valid_from,
       valid_to: e.valid_to,
+      ...("pq_public_key" in e ? { pq_public_key: e.pq_public_key } : {}),
     };
-    if (!verifySig(e.public_key, "agent_key", hashJson(signed), e.sig))
+    if (!verifySig(e.public_key, "agent_key", hashJson(signed), e.sig, e.pq_public_key ?? null))
       return [`the self-signature of key ${e.key_id} for ${e.agent} does not verify`];
   }
   return [];

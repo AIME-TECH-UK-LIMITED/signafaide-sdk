@@ -191,7 +191,11 @@ def check_held(rec: Recorder) -> dict:
                     }
                 )
             elif not verify_sig(
-                k["public_key"], "draft" if r.get("draft") else "record", record_hash(r), r.get("sig", "")
+                k["public_key"],
+                "draft" if r.get("draft") else "record",
+                record_hash(r),
+                r.get("sig", ""),
+                k.get("pq_public_key"),
             ):
                 failures.append({"check": "record_sig", "item": item, "message": "signature does not verify"})
             if prev is not None and (
@@ -324,6 +328,7 @@ def verify(
                     "public_key": k["public_key"],
                     "valid_from": k["created"],
                     "valid_to": k["retired"],
+                    **({"pq_public_key": k["pq_public_key"]} if k.get("pq_public_key") else {}),
                 }
                 for k in rec.state.agent_public_keys()
                 if k.get("created")

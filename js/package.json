@@ -1,6 +1,6 @@
 {
   "name": "signafaide",
-  "version": "0.5.9",
+  "version": "0.6.0",
   "description": "Checks risky AI agent tool calls before they run: an independent witness allows or blocks them under your rules, and every call is signed and verifiable offline.",
   "license": "Apache-2.0",
   "type": "module",
@@ -62,7 +62,8 @@
   "dependencies": {
     "@noble/curves": "^1.9.7",
     "@noble/ed25519": "^2.3.0",
-    "@noble/hashes": "^1.8.0"
+    "@noble/hashes": "^1.8.0",
+    "@noble/post-quantum": "^0.7.1"
   },
   "peerDependencies": {
     "@opentelemetry/api": ">=1.3.0 <2",

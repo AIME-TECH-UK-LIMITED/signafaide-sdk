@@ -17,6 +17,7 @@ from signafaide.crypto import (
     signed_message,
     verify_inclusion,
     verify_sig,
+    sig_kind,
 )
 from signafaide.records import agent_name, envelope_errors, make_record, record_errors, record_hash
 
@@ -136,13 +137,21 @@ def test_signatures_are_domain_separated():
     k = SigningKey.generate()
     pk = b64url(k.public_key)
     h = hash_json({"x": 1})
+    pq = b64url(k.pq_public_key)  # every new key is hybrid (spec 1.2)
     sig = k.sign("record", h)
-    assert verify_sig(pk, "record", h, sig)
+    assert verify_sig(pk, "record", h, sig, pq)
     for other in ("batch", "head", "anchor"):
-        assert not verify_sig(pk, other, h, sig)
-    assert not verify_sig(pk, "record", hash_json({"x": 2}), sig)
-    assert not verify_sig(b64url(SigningKey.generate().public_key), "record", h, sig)
-    assert not verify_sig(pk, "record", h, "not-a-sig")
+        assert not verify_sig(pk, other, h, sig, pq)
+    assert not verify_sig(pk, "record", hash_json({"x": 2}), sig, pq)
+    other_key = SigningKey.generate()
+    assert not verify_sig(b64url(other_key.public_key), "record", h, sig, b64url(other_key.pq_public_key))
+    assert not verify_sig(pk, "record", h, "not-a-sig", pq)
+    # No downgrade: the Ed25519 half alone, or the whole signature for a key known as classical, fails.
+    assert not verify_sig(pk, "record", h, sig.split(".")[0], pq)
+    assert not verify_sig(pk, "record", h, sig)
+    # A classical key (made before 1.2) still verifies, as classical only.
+    c = SigningKey.generate(hybrid=False)
+    assert sig_kind(b64url(c.public_key), "record", h, c.sign("record", h)) == "classical_only"
 
 
 # --- Merkle (RFC 6962) ----------------------------------------------------------------

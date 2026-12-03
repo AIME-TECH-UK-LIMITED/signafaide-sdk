@@ -979,18 +979,16 @@ class ChecksState:
             keys = [dict(k) for k in DEFAULT_SERVICE_KEYS] if self._pinned() else list(x["keys"])
             if not self._pinned():
                 ids = {k["key_id"]: k for k in new_keys}
-                merged = [
-                    ids[k["key_id"]]
-                    if k.get("key_id") in ids and ids[k["key_id"]]["public_key"] == k.get("public_key")
-                    else k
-                    for k in keys
-                ]
+
+                # A key held is the same key there when both halves match (1.2: the ML-DSA-65 half too).
+                def same(n: dict, k: dict) -> bool:
+                    return n["public_key"] == k.get("public_key") and n.get("pq_public_key") == k.get("pq_public_key")
+
+                merged = [ids[k["key_id"]] if k.get("key_id") in ids and same(ids[k["key_id"]], k) else k for k in keys]
                 merged += [n for n in new_keys if not any(k.get("key_id") == n["key_id"] for k in merged)]
                 if any(k.get("key_id") not in ids for k in keys):
                     refused.append("drop a key held")
-                elif any(
-                    k.get("key_id") in ids and ids[k["key_id"]]["public_key"] != k.get("public_key") for k in keys
-                ):
+                elif any(k.get("key_id") in ids and not same(ids[k["key_id"]], k) for k in keys):
                     refused.append("change a key held")
                 elif len(merged) > MAX_WITNESS_KEYS:
                     refused.append(f"name more than {MAX_WITNESS_KEYS} keys")

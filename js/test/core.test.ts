@@ -13,6 +13,7 @@ import {
   merkleRoot,
   signedMessage,
   verifyInclusion,
+  sigKind,
   verifySig,
 } from "../src/crypto.js";
 import { assertPortableNumbers, canonicalize } from "../src/jcs.js";
@@ -112,12 +113,20 @@ describe("hashes, keys, signatures", () => {
     const k = randomKey();
     const pk = b64url(k.publicKey);
     const h = hashJson({ x: 1 });
+    const pq = b64url(k.pqPublicKey!); // every new key is hybrid (spec 1.2)
     const sig = k.sign("record", h);
-    expect(verifySig(pk, "record", h, sig)).toBe(true);
-    for (const d of ["batch", "head", "anchor"] as const) expect(verifySig(pk, d, h, sig)).toBe(false);
-    expect(verifySig(pk, "record", hashJson({ x: 2 }), sig)).toBe(false);
-    expect(verifySig(b64url(randomKey().publicKey), "record", h, sig)).toBe(false);
-    expect(verifySig(pk, "record", h, "nope")).toBe(false);
+    expect(verifySig(pk, "record", h, sig, pq)).toBe(true);
+    for (const d of ["batch", "head", "anchor"] as const) expect(verifySig(pk, d, h, sig, pq)).toBe(false);
+    expect(verifySig(pk, "record", hashJson({ x: 2 }), sig, pq)).toBe(false);
+    const other = randomKey();
+    expect(verifySig(b64url(other.publicKey), "record", h, sig, b64url(other.pqPublicKey!))).toBe(false);
+    expect(verifySig(pk, "record", h, "nope", pq)).toBe(false);
+    // No downgrade: the Ed25519 half alone, or the whole signature for a key known as classical, fails.
+    expect(verifySig(pk, "record", h, sig.split(".")[0]!, pq)).toBe(false);
+    expect(verifySig(pk, "record", h, sig)).toBe(false);
+    // A classical key (made before 1.2) still verifies, as classical only.
+    const c = SigningKey.generate((n) => crypto.getRandomValues(new Uint8Array(n)), false);
+    expect(sigKind(b64url(c.publicKey), "record", h, c.sign("record", h))).toBe("classical_only");
   });
 });
 

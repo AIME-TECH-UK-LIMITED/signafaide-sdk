@@ -13,10 +13,12 @@ use serde_json::{json, Value};
 /// entry is validated; a revoked entry needs only `key_id` (`revoked_at` and `reason` null or strings).
 pub fn load(text: &str) -> Result<(Vec<KeyEntry>, Vec<String>)> {
     let v: Value = serde_json::from_str(text).map_err(|e| Error::new(format!("keys: {e}")))?;
-    let doc: KeysDocument = serde_json::from_value(v).map_err(|e| Error::new(format!("keys: {e}")))?;
+    let mut doc: KeysDocument = serde_json::from_value(v).map_err(|e| Error::new(format!("keys: {e}")))?;
     for k in &doc.keys {
         k.validate().map_err(|e| Error::new(format!("keys: {e}")))?;
     }
+    // 1.2: the ML-DSA-65 halves of hybrid keys, a sibling of `keys` (§5).
+    crate::attach_pq_keys(&mut doc.keys, &doc.pq_keys).map_err(|e| Error::new(format!("keys: {e}")))?;
     Ok((doc.keys, doc.revoked.into_iter().map(|r| r.key_id).collect()))
 }
 
@@ -69,8 +71,17 @@ pub fn cross_check(pinned_text: &str, published: &str) -> Result<std::result::Re
             problems.push(format!("{} is not in the published list", p.key_id));
             continue;
         };
+        // 1.2: a hybrid key's ML-DSA-65 half is listed with it from its first listing and never
+        // changes, so the published `pq_keys` entry for a pinned key is exactly the pinned one.
+        let published_pq = doc.get("pq_keys").and_then(|l| l.as_array()).and_then(|l| {
+            l.iter()
+                .find(|x| field(x, "key_id").as_deref() == Some(p.key_id.as_str()))
+                .map(|x| field(x, "pq_public_key"))
+        });
         if field(k, "public_key").as_deref() != Some(p.public_key.as_str()) {
             problems.push(format!("{} has another public key there", p.key_id));
+        } else if published_pq.flatten() != p.pq_public_key {
+            problems.push(format!("{} has another ML-DSA-65 public key there", p.key_id));
         } else if field(k, "valid_from").as_deref() != Some(p.valid_from.as_str()) {
             problems.push(format!("{} has another valid_from there", p.key_id));
         } else if let Some(v) = k.get("valid_to").filter(|v| !v.is_null()) {
@@ -164,7 +175,7 @@ pub fn key_problem(
 ) -> Option<&'static str> {
     match key_status(keys, revoked, key_id, at) {
         Err(why) => Some(why),
-        Ok(k) => crate::sign::verify(&k.public_key, domain, hash, sig)
+        Ok(k) => crate::sign::verify(&k.public_key, k.pq_public_key.as_deref(), domain, hash, sig)
             .err()
             .map(|_| "signature"),
     }
@@ -180,10 +191,23 @@ pub fn any_key_verifies(
     hash: &Hash,
     sig: &str,
 ) -> bool {
-    let Ok(t) = crate::time::parse(at) else { return false };
-    keys.iter().any(|k| {
-        !revoked.iter().any(|r| r == &k.key_id)
-            && crate::key_active(&k.valid_from, k.valid_to.as_deref(), t)
-            && crate::sign::verify(&k.public_key, domain, hash, sig).is_ok()
+    any_key_kind(keys, revoked, at, domain, hash, sig).is_some()
+}
+
+/// As `any_key_verifies`, and what kind of signature it was (1.2): classical or hybrid.
+pub fn any_key_kind(
+    keys: &[KeyEntry],
+    revoked: &[String],
+    at: &str,
+    domain: Domain,
+    hash: &Hash,
+    sig: &str,
+) -> Option<crate::sign::SigKind> {
+    let t = crate::time::parse(at).ok()?;
+    keys.iter().find_map(|k| {
+        if revoked.iter().any(|r| r == &k.key_id) || !crate::key_active(&k.valid_from, k.valid_to.as_deref(), t) {
+            return None;
+        }
+        crate::sign::verify(&k.public_key, k.pq_public_key.as_deref(), domain, hash, sig).ok()
     })
 }
