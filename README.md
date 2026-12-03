@@ -100,7 +100,7 @@ flowchart LR
 | [`python/`](python/README.md) | the Python SDK and CLI (`signafaide` on PyPI) |
 | [`python-langchain/`](python-langchain/README.md) | `langchain-signafaide`: a LangChain agent middleware that records every tool call the agent makes |
 | [`js/`](js/README.md) | the TypeScript SDK, CLI and `agent setup` for coding agents (`signafaide` on npm), and the MCP server (`signafaide-mcp`, in `js/mcp`) |
-| [`CHANGELOG.md`](CHANGELOG.md) | what changed in each release; every release is a git tag (`v0.5.9`) |
+| [`CHANGELOG.md`](CHANGELOG.md) | what changed in each release; every release is a git tag (`v0.6.0`) |
 | [`verifier/`](verifier/README.md) | `signafaide-verify`, the standalone Rust verifier of a pack (also builds to WebAssembly); its PyPI package (`verifier/pyproject.toml`) and the release binaries |
 | [`js/verify/`](js/verify/package.json) | `signafaide-verify` on npm: the TypeScript verifier as one file, for auditors |
 | [`core/`](core) | the Rust protocol core shared by the verifier and the service |
@@ -255,6 +255,7 @@ Automated scanners flag this package because it reads credentials from the envir
 
 | capability | where | what it solves |
 |---|---|---|
+| 0.6.0: post-quantum signatures, the 7-day record age, calls with uncertain outcomes | both SDKs, the gateway, every verifier, the witness | each new key signs with Ed25519 and ML-DSA-65 (NIST FIPS 204); records older than 7 days are kept with a signed gap note instead of retried forever; idempotency keys and call states show which calls may have run twice |
 | 0.5.8, 0.5.9: the coding-agent skill acts only when asked | Claude Code plugin, skill, Cursor and Gemini manifests | a coding agent adds signafAIde or runs its commands only once the user asked for it and agreed |
 | 0.5.6: `protect` asks about the sandbox first and keeps your answers | `signafaide protect`, `check`, `status`, `prove` | a first try without a sandbox loses no answers; `check` says when a real run would be refused; one agent name used on two machines is named |
 | 0.5.5: supply chain checks | this repository: OpenSSF Scorecard, CodeQL, pinned Actions, Dependabot | how the packages are built and checked can be seen by anyone |

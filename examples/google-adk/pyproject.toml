@@ -3,7 +3,7 @@ name = "signafaide-example-google-adk"
 version = "1.0.0"
 description = "A Google ADK agent whose refund_order tool is protected by signafAIde."
 requires-python = ">=3.11"
-dependencies = ["signafaide>=0.5.9", "google-adk>=2.15"]
+dependencies = ["signafaide>=0.6.0", "google-adk>=2.15"]
 
 [tool.uv]
 package = false
