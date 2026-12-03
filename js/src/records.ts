@@ -40,6 +40,9 @@ export const AGENT_KEYS_FORMAT = "signafaide-agent-keys/1";
 export const AGENT_KEYS_FORMAT_2 = "signafaide-agent-keys/2";
 /** A record's time may be at most this far after its batch's server_time (§2.2). */
 export const MAX_CLOCK_SKEW_MS = 300_000;
+/** Spec §9 MAX_RECORD_AGE: the witness refuses a record whose time is more than this before it
+ * receives it (`too_old`, §3.1). */
+export const MAX_RECORD_AGE_MS = 7 * 86_400_000;
 export const AGENT_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const KEY_ID_RE = /^[0-9a-f]{16}$/;

@@ -27,6 +27,7 @@ from . import notes as _notes
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import checks as checks_lib
+from . import calls as calls_lib
 from . import jcs, runtime, telemetry
 from ._version import __version__
 from .checks_runtime import CheckError, Plan, SignafaideBlocked, ToolInfo, call_link
@@ -179,6 +180,10 @@ def _reset_tool_registry() -> None:
         _told_declare = False
 
 
+#: The tracked call (§2.9) whose decision is being written now.
+_CALL: contextvars.ContextVar[Optional[calls_lib.Begun]] = contextvars.ContextVar("signafaide_call", default=None)
+
+
 @dataclasses.dataclass(frozen=True)
 class _Spec:
     name: str
@@ -197,6 +202,10 @@ class _Spec:
     args: Optional[Tuple[str, ...]] = None
     #: Called with each note of this tool's calls (§8 notes: a possible hidden instruction).
     on_note: Optional[Callable[[dict], None]] = None
+    #: Idempotency keys and call states (spec 1.2 §2.9): None when the tool does not track them.
+    idempotency: Optional[calls_lib.Idempotency] = None
+    #: Tracked calls between their decision and their outcome, by decision hash.
+    _begun: Dict[str, calls_lib.Begun] = dataclasses.field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         _BY_WRAPPER.add(self.name)
@@ -231,6 +240,9 @@ class _Spec:
             if plan is not None
             else {}
         )
+        b = _CALL.get()
+        if b is not None:
+            meta["call"] = b.meta()
         d = rec.write(
             "decision",
             self.name,
@@ -239,7 +251,98 @@ class _Spec:
             store_content=self.store_content,
             **extra,
         )
+        if b is not None:
+            self._tracked(rec, d, b)
         return rec, d
+
+    # --- idempotency keys and call states (spec 1.2 §2.9) ---------------------------------
+
+    def _track(self, args: Any) -> Optional[calls_lib.Begun]:
+        """The call's key and the key's earlier call; with the rule On, a retry it refuses
+        raises :class:`SignafaideBlocked` here, before anything runs or is decided (a
+        ``signafaide.retry_refused`` note records it)."""
+        if self.idempotency is None:
+            return None
+        rec = runtime.get()
+        agent = self.agent or rec.default_agent
+        b = rec.calls.begin(declared_name(self.name), agent, to_jsonable(args), self.idempotency)
+        if b.would_refuse and self.idempotency.on:
+            msg = calls_lib.refused_message(self.name, b)
+            rec.write(
+                "note",
+                calls_lib.REFUSED_PREFIX + b.earlier["decision"],
+                {
+                    "tool": self.name,
+                    "idempotency_key": b.key,
+                    "earlier": b.earlier["decision"],
+                    "earlier_state": b.earlier["state"],
+                },
+                agent=self.agent,
+                store_content=self.store_content,
+            )
+            raise SignafaideBlocked(msg, "blocked", tool=self.name, ruled_by="client", check="retry")
+        return b
+
+    def _tracked(self, rec: runtime.Recorder, d: dict, b: calls_lib.Begun) -> None:
+        h = record_hash(d)
+        rec.calls.written(b, h, d["envelope"]["time"])
+        self._begun[h] = b
+        if b.earlier:
+            try:
+                rec.write(
+                    "note",
+                    f"{calls_lib.RETRY_PREFIX}{b.earlier['decision'][:32]}/{h[:32]}",
+                    {"tool": self.name, "retry_of": b.earlier["decision"], "decision": h},
+                    agent=d["envelope"]["agent"],
+                    store_content=self.store_content,
+                )
+            except Exception as e:  # the call goes on; its decision already links the retry
+                log.error("signafaide: could not write the retry note of %s: %s", self.name, e)
+        if b.would_refuse:
+            calls_lib.tell_would_refuse(self.name, b)
+
+    def _call_state(self, d: dict, content: dict, ran: bool) -> Optional[Tuple[calls_lib.Begun, str]]:
+        """Add ``meta.call`` to an outcome's *content*: its state, and the provider's reference."""
+        b = self._begun.pop(record_hash(d), None)
+        if b is None:
+            return None
+        err = content.get("error") if isinstance(content, dict) else None
+        if not ran:
+            state = "not_run"
+        elif isinstance(err, dict) and err.get("type") != "Withheld":
+            state = "unknown"  # it raised: whether the action happened is not known
+        else:
+            state = "confirmed"
+        m: Dict[str, Any] = {"state": state}
+        ref = calls_lib.provider_ref(content.get("output"), b.cfg) if state == "confirmed" else None
+        if ref is not None:
+            m["provider_ref"] = ref
+        meta = content.get("meta") if isinstance(content.get("meta"), dict) else {}
+        content["meta"] = {**meta, "call": m}
+        return b, state
+
+    def _call_ended(self, rec: runtime.Recorder, d: dict, done: Optional[Tuple[calls_lib.Begun, str]]) -> None:
+        if done is None:
+            return
+        b, state = done
+        rec.calls.ended(b, state)
+        if state == "unknown":
+            try:
+                rec.write(
+                    "note",
+                    calls_lib.UNKNOWN_PREFIX + record_hash(d),
+                    {"tool": self.name, "decision": record_hash(d)},
+                    agent=d["envelope"]["agent"],
+                    store_content=self.store_content,
+                )
+            except Exception as e:
+                log.error("signafaide: could not write the unknown-outcome note of %s: %s", self.name, e)
+
+    def _not_run(self, rec: runtime.Recorder, d: dict) -> None:
+        """A tracked call that ended before it ran without an outcome (a strict call refused)."""
+        b = self._begun.pop(record_hash(d), None)
+        if b is not None:
+            rec.calls.ended(b, "not_run")
 
     def tool_info(self) -> ToolInfo:
         return self.tool or ToolInfo(self.name)
@@ -275,6 +378,7 @@ class _Spec:
     ) -> None:
         results = results or []
         checks = {"ran": ran, "ruling": ruling, "results": results, "result": checks_lib.combined(results)}
+        done = self._call_state(d, content, ran)
         try:
             rec.write(
                 "outcome",
@@ -287,6 +391,7 @@ class _Spec:
             )
         except Exception as e:  # report, never mask the call's own result
             log.error("signafaide: could not write the outcome of %s: %s", self.name, e)
+        self._call_ended(rec, d, done)
 
     def _refused(self, rec: runtime.Recorder, d: dict, err: CheckError, ruling: str) -> CheckError:
         """The outcome of a call that did not run (§8 steps 3 and 4), and the error to raise."""
@@ -405,6 +510,7 @@ class _Spec:
         return out
 
     def outcome(self, rec: runtime.Recorder, d: dict, content: dict) -> None:
+        done = self._call_state(d, content, True)
         try:
             rec.write(
                 "outcome",
@@ -416,6 +522,7 @@ class _Spec:
             )
         except Exception as e:  # the action already happened: report, never mask its result
             log.error("signafaide: could not write the outcome of %s: %s", self.name, e)
+        self._call_ended(rec, d, done)
 
     def strict_check(self, rec: runtime.Recorder, d: dict) -> None:
         rec.strict_used = True
@@ -424,6 +531,7 @@ class _Spec:
         try:
             rec.ensure_receipt(d)
         except SignafaideError as e:
+            self._not_run(rec, d)
             # Agent frameworks often swallow a tool's error (the model just sees a failed tool):
             # say once, on stderr, that a strict tool did not run and how to fix it.
             rec.note_strict_refused(self.name, e)
@@ -473,7 +581,11 @@ class _Spec:
         # §8 (SDK 0.5.2): the rule set is fetched at start, with or without a checks file; while
         # no version is held, a call waits for the first fetch (at most RULES_START_WAIT_MS).
         runtime.get().checks.start_wait()
-        begun, plan = self._checked_begin(args, call_id)
+        token = _CALL.set(self._track(args))
+        try:
+            begun, plan = self._checked_begin(args, call_id)
+        finally:
+            _CALL.reset(token)
         if begun is None:
             return fn()
         rec, d, adopted, claimed = begun
@@ -506,7 +618,11 @@ class _Spec:
         if runtime.recording_disabled():
             return await fn()
         await asyncio.get_running_loop().run_in_executor(None, runtime.get().checks.start_wait)
-        begun, plan = self._checked_begin(args, call_id)
+        token = _CALL.set(self._track(args))
+        try:
+            begun, plan = self._checked_begin(args, call_id)
+        finally:
+            _CALL.reset(token)
         if begun is None:
             return await fn()
         rec, d, adopted, claimed = begun
@@ -539,6 +655,7 @@ def record(
     meta: Optional[dict] = None,
     args: Optional[Iterable[str]] = None,
     on_note: Optional[Callable[[dict], None]] = None,
+    idempotency: Any = None,
 ) -> Any:
     """Record every call of *fn*: a ``decision`` before it runs, an ``outcome`` after.
     ``agent`` names the chain (default: the project folder's name; give one explicitly in
@@ -547,9 +664,13 @@ def record(
     Use as ``@record`` or ``@record(agent=..., name=..., strict=True)``. Works on
     sync and async functions. Errors are recorded and re-raised unchanged. *on_note* is called
     with each note of the tool's calls (a possible hidden instruction in the arguments or the
-    result); :func:`signafaide.notes` gives those of a returned value.
+    result); :func:`signafaide.notes` gives those of a returned value. *idempotency* (spec 1.2)
+    tracks each call's idempotency key and state: ``"/payment_id"`` (the argument that holds the
+    key), ``True`` (a key generated from the tool and its arguments), or
+    :class:`signafaide.Idempotency` / a dict with ``field``, ``receipt``, ``refuse`` and ``on``.
     """
     names = _arg_names(args)
+    idem = calls_lib.idempotency(idempotency)
     if fn is None:
         return lambda f: record(
             f,
@@ -560,8 +681,12 @@ def record(
             meta=meta,
             args=names,
             on_note=on_note,
+            idempotency=idem,
         )
-    return _record_with(_Spec(name or fn.__name__, agent, strict, store_content, meta, args=names, on_note=on_note), fn)
+    return _record_with(
+        _Spec(name or fn.__name__, agent, strict, store_content, meta, args=names, on_note=on_note, idempotency=idem),
+        fn,
+    )
 
 
 def protect(
@@ -573,6 +698,7 @@ def protect(
     store_content: Optional[bool] = None,
     meta: Optional[dict] = None,
     on_note: Optional[Callable[[dict], None]] = None,
+    idempotency: Any = None,
 ) -> Any:
     """Protect a tool (spec 1.1): record every call of *fn*, and run it only when signafAIde
     allows it. Each call waits for the witness's ruling under the project's rules
@@ -585,12 +711,31 @@ def protect(
 
     Use as ``@protect`` or ``protect(fn, args=["payee", "amount", "currency"])``."""
     names = _arg_names(args)
+    idem = calls_lib.idempotency(idempotency)
     if fn is None:
         return lambda f: protect(
-            f, agent=agent, name=name, args=names, store_content=store_content, meta=meta, on_note=on_note
+            f,
+            agent=agent,
+            name=name,
+            args=names,
+            store_content=store_content,
+            meta=meta,
+            on_note=on_note,
+            idempotency=idem,
         )
     return _record_with(
-        _Spec(name or fn.__name__, agent, True, store_content, meta, protect=True, args=names, on_note=on_note), fn
+        _Spec(
+            name or fn.__name__,
+            agent,
+            True,
+            store_content,
+            meta,
+            protect=True,
+            args=names,
+            on_note=on_note,
+            idempotency=idem,
+        ),
+        fn,
     )
 
 
@@ -662,6 +807,7 @@ def wrap_tools(
     store_content: Optional[bool] = None,
     declare_tools: bool = True,
     on_note: Optional[Callable[[dict], None]] = None,
+    idempotency: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """Record every tool in a dict (key = tool name) or a list.
 
@@ -669,6 +815,7 @@ def wrap_tools(
     OpenAI Agents SDK ``FunctionTool``s. Returns the same shape. The wrapped tools are declared
     as the agent's recorded tools (SPEC §2.6, see :func:`declare_tools`) with the first recorded
     call, unless ``declare_tools=False``; ``SIGNAFAIDE_DECLARE_TOOLS=0`` turns it off everywhere.
+    *idempotency* maps a tool's name to how its calls are tracked (spec 1.2, see :func:`record`).
     """
     opts = {
         "agent": agent,
@@ -677,11 +824,17 @@ def wrap_tools(
         "declare_tools": declare_tools,
         "on_note": on_note,
     }
+    per = dict(idempotency or {})
+
+    def one(t: Any, name: Optional[str] = None) -> Any:
+        tname = name or getattr(t, "name", None) or getattr(t, "__name__", None)
+        return wrap_tool(t, name=name, idempotency=per.get(tname), **opts)
+
     if isinstance(tools, dict):
-        return {k: wrap_tool(v, name=k, **opts) for k, v in tools.items()}
+        return {k: one(v, k) for k, v in tools.items()}
     if isinstance(tools, (list, tuple)):
-        return type(tools)(wrap_tool(t, **opts) for t in tools)
-    return wrap_tool(tools, **opts)
+        return type(tools)(one(t) for t in tools)
+    return one(tools)
 
 
 def wrap_tool(
@@ -693,13 +846,24 @@ def wrap_tool(
     store_content: Optional[bool] = None,
     declare_tools: bool = True,
     on_note: Optional[Callable[[dict], None]] = None,
+    idempotency: Any = None,
 ) -> Any:
     """Record one tool. See :func:`wrap_tools`."""
+    idem = calls_lib.idempotency(idempotency)
     if _is_openai_agents_tool(tool):
         info = ToolInfo(tool.name, getattr(tool, "description", "") or "", getattr(tool, "params_json_schema", None))
         return _wrap_openai_agents(
             tool,
-            _Spec(name or tool.name, agent, strict, store_content, listed=declare_tools, tool=info, on_note=on_note),
+            _Spec(
+                name or tool.name,
+                agent,
+                strict,
+                store_content,
+                listed=declare_tools,
+                tool=info,
+                on_note=on_note,
+                idempotency=idem,
+            ),
         )
     if _is_langchain_tool(tool):
         return _wrap_langchain(
@@ -712,11 +876,21 @@ def wrap_tool(
                 listed=declare_tools,
                 tool=_langchain_info(tool),
                 on_note=on_note,
+                idempotency=idem,
             ),
         )
     if callable(tool):
         return _record_with(
-            _Spec(name or tool.__name__, agent, strict, store_content, listed=declare_tools, on_note=on_note), tool
+            _Spec(
+                name or tool.__name__,
+                agent,
+                strict,
+                store_content,
+                listed=declare_tools,
+                on_note=on_note,
+                idempotency=idem,
+            ),
+            tool,
         )
     raise TypeError(
         f"wrap_tools cannot record {type(tool).__name__}: pass a function, a LangChain tool or an OpenAI Agents FunctionTool"

@@ -28,6 +28,7 @@ export const NON_RETRYABLE = new Set([
   "invalid_record",
   "content_mismatch",
   "chain_conflict",
+  "too_old",
   "unknown_agent",
   "key_mismatch",
   "bad_response",

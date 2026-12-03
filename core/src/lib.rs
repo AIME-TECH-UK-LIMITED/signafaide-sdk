@@ -5,6 +5,7 @@
 //! an OpenTimestamps proof codec, drand quicknet verification and the §7 pack verifier.
 
 pub mod bitcoin;
+pub mod calls;
 pub mod checks;
 pub mod confusables_letters;
 pub mod coverage;

@@ -15,6 +15,7 @@ import {
   AGENT_RE,
   INSTANCE_STOP,
   MAX_CLOCK_SKEW_MS,
+  MAX_RECORD_AGE_MS,
   instanceStopContent,
   isStopNote,
   agentName,
@@ -48,6 +49,7 @@ import {
   type KeyScope,
 } from "./state.js";
 import { adapterField, clientHeader, detectAgent, telemetryEnabled } from "./telemetry.js";
+import { Calls } from "./calls.js";
 import { TOOLS, byCodePoint, declaredName, telemetry, telemetryLines, toolNoteName } from "./coverage.js";
 
 const BATCH_MAX = 1000; // §6: at most 1000 records per POST /v1/records
@@ -564,6 +566,11 @@ export class Recorder {
     return k;
   }
 
+  /** The newest call of each idempotency key, per agent (spec 1.2 §2.9, §8 `calls/`). */
+  get calls(): Calls {
+    return new Calls(this.state);
+  }
+
   /** The record's time (§2.2): never earlier than the previous record's or the key's valid_from.
    * When the clock read earlier, its reading is kept in `meta.wall_time`. */
   private timed(
@@ -1056,6 +1063,9 @@ export class Recorder {
             ? `${chain}: agent key ${keyId} was revoked, so the witness refuses every record it signs. Put a new key for ${agent} in ${agentKeyEnvName(agent, scope)} (or your key provider), then run \`signafaide repair --agent ${agent}\`: it sets aside the records the revoked key signed after it ended, kept on this machine and still verifiable.`
             : `${chain}: agent key ${keyId} was revoked, so the witness refuses every record it signs. Run \`signafaide repair --agent ${agent}\`: it sets aside the records the revoked key signed after it ended, kept on this machine and still verifiable, and gives the agent a new key.`
           : `${chain}: records signed by agent key ${keyId} after it was revoked or retired cannot be co-signed, and new records wait behind them. Run \`signafaide repair --agent ${agent}\`: it sets them aside (kept on this machine, still verifiable) so the new key's records ship.`;
+    } else if (e.code === "too_old") {
+      // Set aside by itself only when this machine's clock agrees (setAsideTooOld).
+      msg = `${e.message} (chain ${chain}). This machine's clock says the record is newer than that, so one of the two clocks is wrong and nothing was set aside by itself. Check this machine's clock (NTP); \`signafaide repair --agent ${agent}\` sets these records aside (kept, still verifiable) so the newer ones ship.`;
     } else if (/signafaide repair/.test(e.message)) {
       msg = `${e.message} (chain ${chain})`; // the witness already said what to do
     } else if (/ahead of the service clock|must not be in the future/.test(e.message)) {
@@ -1103,6 +1113,7 @@ export class Recorder {
         }
       } catch (e) {
         if (!(e instanceof SignafaideError)) throw e;
+        if (e.code === "too_old" && this.setAsideTooOld(chain, e, batch)) continue; // the gap's note ships next, then the newer records
         let err: SignafaideError;
         if (e.code === "chain_conflict") {
           const head = e.body.error?.head ?? {};
@@ -1548,48 +1559,93 @@ export class Recorder {
         out.push({ chain: b.chain, blocked: b });
         continue;
       }
-      const bucket = b.chain.split("/").slice(0, 2).join("/");
-      const scope = scopeOf(bucket);
-      const { file, records } = this.state.holdTail(b.chain, b.seq);
-      let newKey: string | undefined;
-      if (!this.state.providedKey(agent, scope)) newKey = this.state.rotateKey(agent, scope)[1].keyId;
-      this.keys.delete(`${agent}\n${scope}`);
-      const content = {
-        held: path.relative(this.state.home, file),
-        from_seq: records[0].envelope.seq,
-        to_seq: records[records.length - 1].envelope.seq,
-        records: records.length,
-        records_hash: hashJson(records.map((r) => recordHash(r))),
-        code: b.code,
-        reason: b.reason,
-      };
-      const [project, env] = bucket.split("/") as [string, "test" | "live"];
-      const key = this.key(agent, scope);
-      const note = this.state.append(
-        b.chain,
-        (seq, prev, prevTime) => {
-          const [time, c] = this.timed(content, prevTime, agent, scope);
-          return makeRecord(key, {
-            kind: "note",
-            project,
-            env,
-            agent,
-            seq,
-            prev,
-            name: "signafaide.repair",
-            content: c,
-            ref: null,
-            time,
-          });
-        },
-        (r) => wireRecord(r, this.storeContent),
-      )!;
-      this.state.setBlocked(b.chain, null);
-      this.blocked.delete(b.chain);
-      this.halted = undefined;
-      out.push({ chain: b.chain, blocked: b, held: file, records: records.length, newKey, note: recordHash(note) });
+      // Too old for the witness (§9 MAX_RECORD_AGE) is no key problem: the key stays.
+      out.push({ ...this.hold(b.chain, b.seq, b.code, b.reason, b.code !== "too_old"), blocked: b });
     }
     return out;
+  }
+
+  /** Move the chain's records from `seq` to the end aside into `held/` and append the
+   * `signafaide.repair` note that commits to them (§8 `held/`); with `rotate`, the agent first gets
+   * a new key (unless its key comes from the environment). */
+  private hold(
+    chain: string,
+    seq: number,
+    code: string,
+    reason: string,
+    rotate: boolean,
+  ): { chain: string; held: string; records: number; newKey?: string; note: string } {
+    const agent = chain.split("/")[2];
+    const bucket = chain.split("/").slice(0, 2).join("/");
+    const scope = scopeOf(bucket);
+    const { file, records } = this.state.holdTail(chain, seq);
+    let newKey: string | undefined;
+    if (rotate) {
+      if (!this.state.providedKey(agent, scope)) newKey = this.state.rotateKey(agent, scope)[1].keyId;
+      this.keys.delete(`${agent}\n${scope}`);
+    }
+    const content = {
+      held: path.relative(this.state.home, file),
+      from_seq: records[0].envelope.seq,
+      to_seq: records[records.length - 1].envelope.seq,
+      records: records.length,
+      records_hash: hashJson(records.map((r) => recordHash(r))),
+      code,
+      reason,
+    };
+    const [project, env] = bucket.split("/") as [string, "test" | "live"];
+    const key = this.key(agent, scope);
+    const note = this.state.append(
+      chain,
+      (s, prev, prevTime) => {
+        const [time, c] = this.timed(content, prevTime, agent, scope);
+        return makeRecord(key, {
+          kind: "note",
+          project,
+          env,
+          agent,
+          seq: s,
+          prev,
+          name: "signafaide.repair",
+          content: c,
+          ref: null,
+          time,
+        });
+      },
+      (r) => wireRecord(r, this.storeContent),
+    )!;
+    this.state.setBlocked(chain, null);
+    this.blocked.delete(chain);
+    this.halted = undefined;
+    return { chain, held: file, records: records.length, newKey, note: recordHash(note) };
+  }
+
+  /** The witness refused a record as more than 7 days old (`too_old`, §3.1, §9 MAX_RECORD_AGE): it
+   * never takes it, so sending it again cannot help. When this machine's clock agrees that the
+   * record is that old, the records from it to the end of the chain go to `held/` (kept, still
+   * verifiable locally) and a signed `signafaide.repair` note with code `too_old` marks the gap,
+   * with the same key; the agent's newer records then ship. One warning line says so. Returns
+   * false when the clocks disagree: the chain then stays blocked until a person looks
+   * (`signafaide repair`), and nothing is sent again by itself. */
+  private setAsideTooOld(chain: string, e: SignafaideError, batch: SignedRecord[]): boolean {
+    const named = e.body?.error?.record ?? {};
+    const first = batch.find((r) => r.envelope.seq === named.seq) ?? batch[0];
+    const t = first.envelope.time;
+    if (Date.parse(now()) - Date.parse(t) <= MAX_RECORD_AGE_MS) return false;
+    const seq = first.envelope.seq;
+    const reason = `seq ${seq} has time ${t}, more than 7 days before the witness received it (${typeof named.server_time === "string" ? named.server_time : "its clock"}): the witness never takes a record that old`;
+    let done: { held: string; records: number };
+    try {
+      done = this.hold(chain, seq, "too_old", reason, false);
+    } catch (err) {
+      if (!(err instanceof StateError)) throw err;
+      console.warn(`signafaide: ${chain}: could not set the records refused as too old aside: ${err.message}`);
+      return false;
+    }
+    console.warn(
+      `signafaide: ${chain}: ${plural(done.records, "record")} from seq ${seq} (written ${t}) were more than 7 days old when they reached the witness, which refuses them (too_old). They are kept on this machine in ${done.held}, still verifiable with \`signafaide verify\`, and a signed note marks the gap; newer records ship.`,
+    );
+    return true;
   }
 
   // --- status ---------------------------------------------------------------------

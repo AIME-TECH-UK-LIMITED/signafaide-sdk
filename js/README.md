@@ -84,7 +84,7 @@ claiming is free and needs no card: the sandbox moves into your own organisation
 
 `signafaide status`, `signafaide claim` and a passing `signafaide verify` repeat the link with the days left, counted from what the witness says (`expires_at`); a witness that does not say gets no line about days. `verify --json` has the same as data (`sandbox: {claim_url, claimed, expires_at, days_left}`). Once the sandbox is claimed, `status` shows `claim: done (this sandbox belongs to an organisation now)` and nothing counts down. An unclaimed sandbox past its date is deleted from the service within a day and its key is then refused (`invalid_key`); the records on this machine are kept and still verify, and the same commands say how to carry on: remove `SIGNAFAIDE_API_KEY` from `.env`, run `signafaide init` for a new sandbox and claim it.
 
-Records written before the opt-in ship afterwards with their original times. The service accepts records up to 7 days old (an agent key's `valid_from` is at most 7 days before its registration); a local chain that starts earlier stays local, still verifies, and `signafaide flush` reports it as `too_old`. The SDK's `init()` only configures: it never creates a sandbox.
+Records written before the opt-in ship afterwards with their original times. The service accepts records up to 7 days old (an agent key's `valid_from` is at most 7 days before its registration); a local chain that starts earlier stays local, still verifies, and `signafaide flush` reports it as `too_old`. A record that reaches the witness more than 7 days after it was written (a machine offline that long) is refused with `too_old`: the SDK keeps it on the machine, still verifiable, warns once and marks the gap with a signed note, and newer records ship. The SDK's `init()` only configures: it never creates a sandbox.
 
 ## What a call records
 
@@ -205,6 +205,23 @@ declareTools(Object.keys(tools), { agent: "payout-bot" });
 `args` names positional arguments, so a rule finds `amount` by its name. A function that takes one object needs no `args`: its fields (`/amount`) are the names. `protect(fn)` always returns a Promise. Framework tools: `wrapTool(tool({...}), { name: "approve_payout", agent: "payout-bot", strict: true })`, or `wrapTools({...}, { agent, strict: true })` for a whole object.
 
 Older code wrote `record(fn, { strict: true })`: it still works, and asks the witness as `protect(fn)` does. The decision is shipped first, and the function runs only after the witness has returned its receipt and ruling. If the service can't be reached or refuses the record, or there is no API key (`no_key`), the call rejects and the function does not run. Agent frameworks often turn a tool's error into a failed tool call and print nothing, so the first time a protected tool is refused in a process the SDK writes one warning line to stderr with the tool's name and the fix.
+
+## Calls with uncertain outcomes
+
+A payment or email tool can be called, time out, and leave you not knowing whether it acted. Give the tool `idempotency` and each call records its idempotency key and its state (spec §2.9):
+
+```ts
+const sendPayment = record(pay, { name: "send_payment", idempotency: { field: "/paymentId", receipt: "/transactionId" } });
+```
+
+- The key comes from the argument at `field`; with `idempotency: true` it is generated from the tool and its arguments.
+- The outcome says `confirmed` (the tool answered; `provider_ref` holds the provider's receipt from `receipt`), `unknown` (it threw or rejected: it may or may not have acted) or `not_run`.
+- A call with a key an earlier call used is a retry: it links to that call, and a signed note says so in the record, also for hash-only records.
+- The retry rule refuses a retry while the earlier call is still unknown (`refuse: "unknown_or_confirmed"`: also once it was confirmed). It starts Calibrating: the call runs and one line says it would have been refused. `on: true` turns it on: the call does not run and throws `SignafaideBlocked`.
+- `signafaide status` shows, per tool, how many keys' newest calls are confirmed, unknown or forwarded; `signafaide prove` counts the unknown outcomes and retries it proves.
+- The MCP gateway: `signafaide gateway --idempotency send_payment=/paymentId,receipt=/transactionId -- <server>`. A cancelled call, or a server that exits before it answers, is `unknown`.
+
+The rule runs on this machine, over the calls this machine made: the witness does not see keys or states. `wrapTools(tools, { idempotency: { send_payment: "/paymentId" } })` does the same for framework tools.
 
 ## Hash-only
 
@@ -327,7 +344,7 @@ The chain is verified first; then each recorded decision with a co-signed outcom
 | `signafaide compare --module file.mjs:fn [--agent X] [--name N] [--from T] [--to T] [--limit N] [--upload [--values]]` | re-runs recorded decisions with a candidate and compares; `--values` sends the values too (stored-content decisions only) |
 | `signafaide claim` | prints the claim link again, what claiming gives and how many days an unclaimed sandbox has left |
 | `signafaide flush` | ships the outbox now (with no key it sends nothing and says so) |
-| `signafaide gateway [--agent X] [--name-prefix P] [--strict \| --strict-tools a,b] [--store-content] -- <command> [args...]` | runs an MCP server behind a recording proxy: every tool call that passes through is recorded, and one that cannot be recorded is not forwarded (see "Recording everything an agent can call") |
+| `signafaide gateway [--agent X] [--name-prefix P] [--strict \| --strict-tools a,b] [--store-content] [--idempotency tool=/pointer[,receipt=/pointer][,refuse=unknown_or_confirmed][,on]] -- <command> [args...]` | runs an MCP server behind a recording proxy: every tool call that passes through is recorded, and one that cannot be recorded is not forwarded (see "Recording everything an agent can call") |
 | `signafaide agent setup [--agent <name>]... [--url <witness>] [--dry-run] [--dir <project>]` | installs the MCP server and the skill in your coding agents, and the project note in CLAUDE.md and AGENTS.md (asked at a terminal); `--url` sets `SIGNAFAIDE_URL` in each MCP entry |
 | `signafaide mcp` | runs the MCP server over stdio, when the separate `signafaide-mcp` package is installed (`agent setup` configures `npx -y signafaide-mcp@<version>` instead) |
 

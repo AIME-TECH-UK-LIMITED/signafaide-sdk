@@ -1430,6 +1430,84 @@ pub fn hybrid_tampered() -> Vec<(&'static str, &'static str, Value, Inputs)> {
 
 /// §2.2 monotonic time: the client's time for a new record, from its clock, the previous record's
 /// time and the key's valid_from (`time::clamp`).
+/// Spec 1.2 §2.9: the idempotency key of a call, from a named argument or generated.
+fn calls_cases() -> Value {
+    let cases: Vec<(&str, &str, Option<&str>, Value)> = vec![
+        (
+            "a string argument",
+            "send_payment",
+            Some("/payment_id"),
+            json!({"payment_id": "pay-1", "amount": 10}),
+        ),
+        (
+            "an integer argument",
+            "book_room",
+            Some("/booking"),
+            json!({"booking": 42}),
+        ),
+        (
+            "a nested argument",
+            "ship_order",
+            Some("/order/id"),
+            json!({"order": {"id": "o-7", "items": 2}}),
+        ),
+        (
+            "the argument is absent: generated",
+            "send_payment",
+            Some("/payment_id"),
+            json!({"amount": 10}),
+        ),
+        (
+            "the argument is an object: generated",
+            "send_payment",
+            Some("/payment_id"),
+            json!({"payment_id": {"v": 1}}),
+        ),
+        (
+            "the argument is a fraction: generated",
+            "send_payment",
+            Some("/payment_id"),
+            json!({"payment_id": 1.5}),
+        ),
+        (
+            "the argument is empty: generated",
+            "send_payment",
+            Some("/payment_id"),
+            json!({"payment_id": ""}),
+        ),
+        (
+            "no field: generated",
+            "send_email",
+            None,
+            json!({"to": "a@example.com", "subject": "Invoice"}),
+        ),
+        (
+            "no field, key order does not matter",
+            "send_email",
+            None,
+            json!({"subject": "Invoice", "to": "a@example.com"}),
+        ),
+        (
+            "no field, text beyond ASCII",
+            "send_email",
+            None,
+            json!({"to": "b@example.com", "subject": "Facture \u{e9}t\u{e9} \u{20ac}"}),
+        ),
+        ("no arguments", "refresh_cache", None, json!(null)),
+    ];
+    let generated_keys: Vec<Value> = cases
+        .into_iter()
+        .map(|(name, tool, field, input)| {
+            let (key, from) = crate::calls::call_key(tool, &input, field).unwrap();
+            json!({"name": name, "tool": tool, "field": field, "input": input, "key": key, "key_from": from})
+        })
+        .collect();
+    json!({
+        "about": "Spec 1.2 §2.9: a call's idempotency key. key_from is argument when the value at field is a non-empty string or an integer, else generated: g: and the first 32 hex characters of sha256(JCS({tool, input})).",
+        "generated_keys": generated_keys,
+    })
+}
+
 fn time_clamp_cases() -> Vec<Value> {
     let cases: [(&str, &str, Option<&str>, Option<&str>); 5] = [
         (
@@ -1946,6 +2024,8 @@ pub fn generate() -> Value {
     out["checks"] = checks_vectors::generate();
     out["key_lifecycle"] = key_lifecycle(&out);
     out["hybrid"] = hybrid_section();
+    out["calls"] = calls_cases();
+    out["max_record_age_ms"] = json!(crate::calls::MAX_RECORD_AGE_MS);
     out["tool_names_note"] = json!("Tool declarations (spec 2.6). declared_name is the tool's name as a declaration holds it: the name itself up to 101 characters (Unicode code points), else its first 92 characters, a tilde and the first 8 hex characters of sha256(UTF-8 tool name). recorded_note and unrecorded_note are the envelope names of the two notes that declare the tool. A variant's expect.coverage is the report's coverage object and expect.coverage_lines its coverage lines, in order. Telemetry notes (spec 2.7): a variant's expect.telemetry is the report's telemetry object (agents with a telemetry note only) and expect.telemetry_lines its telemetry lines, in order.");
     out
 }

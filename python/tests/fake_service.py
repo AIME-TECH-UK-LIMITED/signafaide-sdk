@@ -45,6 +45,8 @@ class FakeService:
         # ML-DSA-65 half in `pq_keys` (§5). An entry here may carry `pq_public_key`; it is split out
         # when served.
         self.key = SigningKey.generate()
+        # Seconds the service's clock is ahead of this machine's, for the 7-day rule (§9).
+        self.clock_ahead_s = 0
         self.key_doc = {
             "key_id": self.key.key_id,
             "public_key": b64url(self.key.public_key),
@@ -457,11 +459,26 @@ class FakeService:
                     "bad_signature",
                     f"key {r['key_id']} was retired or revoked at {key['valid_to']}; it cannot add records.",
                 )
-            if parse_time(env["time"]).timestamp() > time.time() + 300:
+            # §3.1, §9 MAX_RECORD_AGE: a new record more than 7 days before the service's clock.
+            server = time.time() + self.clock_ahead_s
+            if parse_time(env["time"]).timestamp() < server - 7 * 86_400:
+                return err(
+                    400,
+                    "too_old",
+                    f"agent '{env['agent']}' seq {env['seq']} has time {env['time']}, more than 7 days before the service "
+                    f"received it ({_rfc3339(server)}); the service never takes a record that old.",
+                    record={
+                        "agent": env["agent"],
+                        "seq": env["seq"],
+                        "time": env["time"],
+                        "server_time": _rfc3339(server),
+                    },
+                )
+            if parse_time(env["time"]).timestamp() > server + 300:
                 return err(
                     400,
                     "invalid_record",
-                    f"time {env['time']} is more than 300 s ahead of the service clock ({now()}); check the client clock.",
+                    f"time {env['time']} is more than 300 s ahead of the service clock ({_rfc3339(server)}); check the client clock.",
                 )
             if env["time"] < key["valid_from"]:
                 return err(
@@ -517,7 +534,7 @@ class FakeService:
                 "prev": prev,
                 "root": merkle_root(hashes),
                 "size": len(hashes),
-                "server_time": now(),
+                "server_time": _rfc3339(time.time() + self.clock_ahead_s),
                 "drand": None,
             }
             bh = hash_json(batch)

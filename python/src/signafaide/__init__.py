@@ -22,6 +22,7 @@ from ._plural import plural
 from . import runtime
 from ._version import __version__
 from .drand import load_verifier as load_drand_verifier
+from .calls import Idempotency
 from .checks_runtime import CheckError, SignafaideBlocked
 from .decorator import (
     NotRecorded,
@@ -68,6 +69,7 @@ __all__ = [
     "protect",
     "SignafaideBlocked",
     "CheckError",
+    "Idempotency",
     "wrap_tools",
     "wrap_tool",
     "declare_tools",

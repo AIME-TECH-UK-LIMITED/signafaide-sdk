@@ -382,3 +382,25 @@ def test_aws_key_next_to_a_delimiter(text):
 
 def test_glued_letters_are_not_a_key():
     assert C.secret_findings({"body": f"x{AWS}"}, None)["found"] != ["aws_access_key"]
+
+
+def test_prove_counts_only_calls_of_a_protected_tool_before_its_first_protected_call(recorder, capsys):
+    """A call of a tool that is never protected is not "before protection": the auditor view
+    counts, per protected tool, its calls before its first protected call, and prove says the same."""
+    from signafaide.decorator import record
+
+    @record(agent="support-bot")
+    def lookup_invoice(invoice_id: str) -> str:
+        return invoice_id
+
+    @protect(agent="support-bot")
+    def send_email(to: str, body: str) -> str:
+        return to
+
+    lookup_invoice("INV-1")
+    send_email("ops@example.com", "Your parcel arrives tomorrow.")
+    recorder.flush()
+    cli.main(["prove", "--agent", "support-bot", "--files"])
+    out = capsys.readouterr().out
+    assert "recorded before it was protected" not in out, out
+    assert "Before     none: send_email was protected before its first call" in out, out

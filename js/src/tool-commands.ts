@@ -18,6 +18,7 @@ import { fieldUses, findTools, toVersion2, writeChecksFile, type Prompter } from
 import { recordHash, type SignedRecord } from "./records.js";
 import type { Recorder } from "./runtime.js";
 import { VERSION } from "./version.js";
+import { REFUSED_PREFIX, RETRY_PREFIX, UNKNOWN_PREFIX } from "./calls.js";
 import { fieldWords, numberWords, ruleWords, stateWord } from "./words.js";
 
 type Json = Record<string, any>;
@@ -598,6 +599,20 @@ export async function runProve(rec: Recorder, o: ProveOptions): Promise<number> 
     );
   }
   if (calls.length > 10) out(`               (the last 10 of ${calls.length})`);
+  // Spec 1.2 §2.9: calls with no known outcome and retries, from their reserved notes.
+  const noted = (prefix: string) =>
+    recs.filter(
+      (r) =>
+        r.envelope.kind === "note" &&
+        r.envelope.name.startsWith(prefix) &&
+        (!tool || declaredName(String((r.content as { tool?: unknown } | undefined)?.tool ?? "")) === tool),
+    ).length;
+  const [unknown, retries, refused] = [noted(UNKNOWN_PREFIX), noted(RETRY_PREFIX), noted(REFUSED_PREFIX)];
+  if (unknown || retries || refused)
+    out(
+      `  Uncertain  ${plural(unknown, "call")} with an unknown outcome, ${plural(retries, "retry", "retries")} linked to an earlier call` +
+        (refused ? `, ${plural(refused, "retry", "retries")} refused` : ""),
+    );
   const rs = rec.checks.heldRules();
   if (rs) {
     const rules = rs.rules.filter((r: Json) =>
@@ -630,17 +645,33 @@ export async function runProve(rec: Recorder, o: ProveOptions): Promise<number> 
       "  Rules      none held from signafAIde" +
         (checksFile(rec)?.rules ? "; the rules on this machine are in the checks file" : ""),
     );
-  // Before: calls of the tool recorded before it was protected.
-  const firstStrict = calls.findIndex((c) => (c.d.envelope.checks as Json | undefined)?.strict === true);
-  const before = firstStrict < 0 ? (rs ? calls : []) : calls.slice(0, firstStrict);
-  if (before.length) {
+  // Before: calls of each protected tool made before its first protected call, as the auditor view
+  // counts them: a call of a tool that is never protected is not "before protection".
+  const strict = (c: Call) => (c.d.envelope.checks as Json | undefined)?.strict === true;
+  const protectedTools = [...new Set(calls.filter(strict).map((c) => c.d.envelope.name))].sort(byCodePoint);
+  const subject = o.tool ?? agent;
+  const beforeBy: [string, Call[]][] = [];
+  if (!protectedTools.length) {
+    if (rs && calls.length) beforeBy.push([subject, calls]);
+  } else
+    for (const t of protectedTools) {
+      const ofT = calls.filter((c) => c.d.envelope.name === t);
+      const first = ofT.findIndex(strict);
+      if (first > 0) beforeBy.push([t, ofT.slice(0, first)]);
+    }
+  for (const [name, before] of beforeBy)
     out(
-      `  Before     ${plural(before.length, `call of ${o.tool ?? agent}`, `calls of ${o.tool ?? agent}`)} (${hhmm(before[0].d.envelope.time)}${before.length > 1 ? ` to ${hhmm(before.at(-1)!.d.envelope.time)}` : ""}) ${before.length === 1 ? "was" : "were"} recorded before ${firstStrict < 0 ? "any rule applied" : "it was protected"}. ${before.length === 1 ? "It" : "They"} ran`,
+      `  Before     ${plural(before.length, `call of ${name}`, `calls of ${name}`)} (${hhmm(before[0].d.envelope.time)}${before.length > 1 ? ` to ${hhmm(before.at(-1)!.d.envelope.time)}` : ""}) ${before.length === 1 ? "was" : "were"} recorded before ${protectedTools.length ? "it was protected" : "any rule applied"}. ${before.length === 1 ? "It" : "They"} ran`,
     );
+  if (beforeBy.length) {
     out("             with no rules, and your auditor will see them. That is honest, not an error.");
     out(`             To start a fresh record from now: npx signafaide start-fresh ${agent}`);
     out("             (the old record is kept and can still be proved)");
-  } else out(`  Before     none: ${o.tool ?? agent} was protected before its first call`);
+  } else if (protectedTools.length)
+    out(
+      `  Before     none: ${protectedTools.join(", ")} ${protectedTools.length === 1 ? "was" : "were"} protected before ${protectedTools.length === 1 ? "its first call" : "their first calls"}`,
+    );
+  else out(`  Before     none of these calls of ${subject} was protected`);
   // Tools: the declaration and the checks file.
   // The declaration in the chain, read as `verify` reads it (§7 coverage); else this machine's tool list.
   const declared = new Map<string, boolean>();

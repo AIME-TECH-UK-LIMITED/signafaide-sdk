@@ -33,6 +33,9 @@ AGENT_KEYS_FORMAT = "signafaide-agent-keys/1"
 AGENT_KEYS_FORMAT_2 = "signafaide-agent-keys/2"
 #: A record's time may be at most this far after its batch's server_time (§2.2).
 MAX_CLOCK_SKEW_MS = 300_000
+#: Spec §9 MAX_RECORD_AGE: the witness refuses a record whose time is more than this before it
+#: receives it (`too_old`, §3.1).
+MAX_RECORD_AGE_MS = 7 * 86_400_000
 AGENT_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
 TIME_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\Z")
 KEY_ID_RE = re.compile(r"\A[0-9a-f]{16}\Z")

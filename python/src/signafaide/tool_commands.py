@@ -681,6 +681,24 @@ def run_prove(
         )
     if len(calls) > 10:
         out(f"               (the last 10 of {len(calls)})")
+    # Spec 1.2 §2.9: calls with no known outcome and retries, from their reserved notes.
+    from .calls import REFUSED_PREFIX, RETRY_PREFIX, UNKNOWN_PREFIX
+
+    def noted(prefix: str) -> int:
+        return sum(
+            1
+            for r in recs
+            if r["envelope"]["kind"] == "note"
+            and r["envelope"]["name"].startswith(prefix)
+            and (not decl or declared_name(str((r.get("content") or {}).get("tool", ""))) == decl)
+        )
+
+    unknown, retries, refused = noted(UNKNOWN_PREFIX), noted(RETRY_PREFIX), noted(REFUSED_PREFIX)
+    if unknown or retries or refused:
+        out(
+            f"  Uncertain  {plural(unknown, 'call')} with an unknown outcome, {plural(retries, 'retry', 'retries')} linked to an earlier call"
+            + (f", {plural(refused, 'retry', 'retries')} refused" if refused else "")
+        )
     rs = rec.checks.held_rules()
     if rs:
         rules = [
@@ -722,23 +740,44 @@ def run_prove(
             "  Rules      none held from signafAIde"
             + ("; the rules on this machine are in the checks file" if (_file(rec) or {}).get("rules") else "")
         )
-    first = next((i for i, (d, _) in enumerate(calls) if (d["envelope"].get("checks") or {}).get("strict") is True), -1)
-    before = (calls if rs else []) if first < 0 else calls[:first]
+
+    # Calls of each protected tool made before its first protected call, as the auditor view counts
+    # them: a call of a tool that is never protected is not "before protection".
+    def strict(d: dict) -> bool:
+        return (d["envelope"].get("checks") or {}).get("strict") is True
+
+    protected = sorted({d["envelope"]["name"] for d, _ in calls if strict(d)})
     subject = tool or agent
-    if before:
+    if not protected:
+        before_by = [(subject, calls)] if rs and calls else []
+    else:
+        before_by = []
+        for t in protected:
+            of_t = [c for c in calls if c[0]["envelope"]["name"] == t]
+            first = next(i for i, (d, _) in enumerate(of_t) if strict(d))
+            if first:
+                before_by.append((t, of_t[:first]))
+    for name, before in before_by:
         span = _hhmm(before[0][0]["envelope"]["time"]) + (
             f" to {_hhmm(before[-1][0]['envelope']['time'])}" if len(before) > 1 else ""
         )
         was = "was" if len(before) == 1 else "were"
         out(
-            f"  Before     {plural(len(before), f'call of {subject}', f'calls of {subject}')} ({span}) {was} recorded before "
-            f"{'any rule applied' if first < 0 else 'it was protected'}. {'It' if len(before) == 1 else 'They'} ran"
+            f"  Before     {plural(len(before), f'call of {name}', f'calls of {name}')} ({span}) {was} recorded before "
+            f"{'any rule applied' if not protected else 'it was protected'}. {'It' if len(before) == 1 else 'They'} ran"
         )
+    if before_by:
         out("             with no rules, and your auditor will see them. That is honest, not an error.")
         out(f"             To start a fresh record from now: signafaide start-fresh {agent}")
         out("             (the old record is kept and can still be proved)")
+    elif protected:
+        names = ", ".join(protected)
+        out(
+            f"  Before     none: {names} {'was' if len(protected) == 1 else 'were'} protected before "
+            f"{'its first call' if len(protected) == 1 else 'their first calls'}"
+        )
     else:
-        out(f"  Before     none: {subject} was protected before its first call")
+        out(f"  Before     none of these calls of {subject} was protected")
     # The declaration in the chain, read as ``verify`` reads it (§7 coverage); else this machine's tool list.
     cov = coverage([(r["envelope"]["seq"], r["envelope"]["kind"], r["envelope"]["name"]) for r in chains[agent][1]])
     declared: Dict[str, bool] = {t["name"]: t["recorded"] for t in cov["declared"]}

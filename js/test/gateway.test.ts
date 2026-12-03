@@ -22,6 +22,7 @@ import {
 import { verify } from "../src/index.js";
 import { recordHash } from "../src/records.js";
 import { useProject } from "./helpers.js";
+import { gatewayIdempotency } from "../src/cli.js";
 
 const ctx = useProject();
 const SERVER = path.resolve(__dirname, "fake-mcp-server.mjs");
@@ -1207,5 +1208,51 @@ describe("gateway: checks (spec 1.1 §8: look-alike names, covert collection, ne
       { note: "possible_hidden_instruction", in: "result", tool: "echo", found: ["instruction_phrase"] },
     ]);
     await s.close();
+  });
+});
+
+describe("idempotency keys and call states through the gateway (spec 1.2 §2.9)", () => {
+  it("records the key and the state, links a retry, and the On rule answers a retry without forwarding it", async () => {
+    const s = new Session({ idempotency: { rot13: "/id", hang: { field: "/id", on: true } } });
+    s.call(1, "rot13", { id: "k-1", text: "abc" });
+    await s.answer(1);
+    s.call(2, "hang", { id: "h-1" }); // never answered
+    await s.settled();
+    await s.close(); // the server exits before it answers: unknown
+    const rs = ctx.rec.state.readAll(ctx.rec.state.chains().find((c) => c.endsWith(`/${AGENT}`))!);
+    const byName = (n: string) => rs.filter((r) => r.envelope.name === n);
+    const [rd, ro] = byName("rot13");
+    expect((rd.content as any).meta.call).toEqual({
+      idempotency_key: "k-1",
+      key_from: "argument",
+      field: "/id",
+      attempt: 1,
+    });
+    expect((ro.content as any).meta.call).toEqual({ state: "confirmed" });
+    const [hd, ho] = byName("hang");
+    expect((ho.content as any).meta.call).toEqual({ state: "unknown" });
+    expect(rs.some((r) => r.envelope.name === `signafaide.call_unknown/${recordHash(hd)}`)).toBe(true);
+    // A new session: the key's call is still unknown, and the rule is On for hang.
+    const t = new Session({ idempotency: { hang: { field: "/id", on: true } } });
+    const before = t.seen().filter((l) => l.includes('"h-1"')).length;
+    t.call(3, "hang", { id: "h-1" });
+    const a = await t.answer(3);
+    expect(a.error.data).toMatchObject({ signafaide: "blocked", check: "retry" });
+    expect(a.error.message).toMatch(/reuses the idempotency key of an earlier call/);
+    await t.settled();
+    expect(t.seen().filter((l) => l.includes('"h-1"')).length).toBe(before); // never forwarded
+    await t.close();
+    const after = ctx.rec.state.readAll(ctx.rec.state.chains().find((c) => c.endsWith(`/${AGENT}`))!);
+    expect(after.at(-1)!.envelope.name).toBe(`signafaide.retry_refused/${recordHash(hd)}`);
+  });
+
+  it("the --idempotency flag", () => {
+    expect(gatewayIdempotency(["send=/id,receipt=/tx,refuse=unknown_or_confirmed,on", "mail=generate"])).toEqual({
+      send: { field: "/id", receipt: "/tx", refuse: "unknown_or_confirmed", on: true },
+      mail: { field: null },
+    });
+    expect(() => gatewayIdempotency(["send=id"])).toThrow(/JSON Pointer/);
+    expect(() => gatewayIdempotency(["send=/id,always"])).toThrow(/not receipt/);
+    expect(() => gatewayIdempotency(["send=/a", "send=/b"])).toThrow(/once/);
   });
 });

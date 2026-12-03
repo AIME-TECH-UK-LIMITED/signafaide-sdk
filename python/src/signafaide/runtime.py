@@ -11,7 +11,7 @@ import re
 import shutil
 import sys
 import threading
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from datetime import datetime, timedelta, timezone
 
@@ -24,6 +24,7 @@ from .records import (
     AGENT_RE,
     INSTANCE_STOP,
     MAX_CLOCK_SKEW_MS,
+    MAX_RECORD_AGE_MS,
     instance_stop_content,
     is_stop_note,
     agent_name,
@@ -231,6 +232,13 @@ class Recorder:
             os.register_at_fork(after_in_child=self._after_fork)
 
     # --- configuration --------------------------------------------------------
+
+    @property
+    def calls(self) -> "Any":
+        """The newest call of each idempotency key, per agent (spec 1.2 §2.9, §8 ``calls/``)."""
+        from .calls import Calls
+
+        return Calls(self.state)
 
     def _setting(self, name: str) -> Optional[str]:
         return os.environ.get(name) or read_env_file(self.state.root / ".env").get(name) or None
@@ -984,6 +992,13 @@ class Recorder:
                     f"behind them. Run `signafaide repair --agent {agent}`: it sets them aside (kept on this machine, still verifiable) so the "
                     "new key's records ship."
                 )
+        elif e.code == "too_old":
+            # Set aside by itself only when this machine's clock agrees (_set_aside_too_old).
+            msg = (
+                f"{e.message} (chain {chain}). This machine's clock says the record is newer than that, so one of the two clocks "
+                f"is wrong and nothing was set aside by itself. Check this machine's clock (NTP); `signafaide repair --agent {agent}` "
+                "sets these records aside (kept, still verifiable) so the newer ones ship."
+            )
         elif "signafaide repair" in e.message:
             msg = f"{e.message} (chain {chain})"  # the witness already said what to do
         elif re.search(r"ahead of the service clock|must not be in the future", e.message):
@@ -1043,6 +1058,8 @@ class Recorder:
                         self._register(client, agent, scope)
                         resp = client.submit(batch)
                 except SignafaideError as e:
+                    if e.code == "too_old" and self._set_aside_too_old(chain, e, batch):
+                        continue  # the gap's note ships next, then the newer records
                     if e.code == "chain_conflict":
                         head = (e.body.get("error") or {}).get("head") or {}
                         err = SignafaideError(
@@ -1438,56 +1455,99 @@ class Recorder:
             if dry_run:
                 out.append({"chain": b["chain"], "blocked": b})
                 continue
-            bucket = b["chain"].rsplit("/", 1)[0]
-            scope = scope_of(bucket)
-            path, recs = self.state.hold_tail(b["chain"], b["seq"])
-            new_key = None
+            # Too old for the witness (§9 MAX_RECORD_AGE) is no key problem: the key stays.
+            out.append(
+                self._hold(b["chain"], b["seq"], b["code"], b["reason"], rotate=b["code"] != "too_old", blocked=b)
+            )
+        return out
+
+    def _hold(
+        self, chain: str, seq: int, code: str, reason: str, *, rotate: bool, blocked: Optional[dict] = None
+    ) -> dict:
+        """Move the chain's records from *seq* to the end aside into ``held/`` and append the
+        ``signafaide.repair`` note that commits to them (§8 ``held/``); with *rotate*, the agent
+        first gets a new key (unless its key comes from the environment)."""
+        name = chain.rsplit("/", 1)[1]
+        bucket = chain.rsplit("/", 1)[0]
+        scope = scope_of(bucket)
+        path, recs = self.state.hold_tail(chain, seq)
+        new_key = None
+        if rotate:
             if not self.state.provided_key(name, scope):
                 new_key = self.state.rotate_key(name, scope)[1].key_id
             self._keys.pop((name, scope), None)
-            content = {
-                "held": str(path.relative_to(self.state.home)),
-                "from_seq": recs[0]["envelope"]["seq"],
-                "to_seq": recs[-1]["envelope"]["seq"],
-                "records": len(recs),
-                "records_hash": hash_json([record_hash(r) for r in recs]),
-                "code": b["code"],
-                "reason": b["reason"],
-            }
-            project, env = bucket.split("/")
-            key = self.key(name, scope)
+        content = {
+            "held": str(path.relative_to(self.state.home)),
+            "from_seq": recs[0]["envelope"]["seq"],
+            "to_seq": recs[-1]["envelope"]["seq"],
+            "records": len(recs),
+            "records_hash": hash_json([record_hash(r) for r in recs]),
+            "code": code,
+            "reason": reason,
+        }
+        project, env = bucket.split("/")
+        key = self.key(name, scope)
 
-            def build(seq, prev, prev_time):
-                t, c = self._timed(content, prev_time, name, scope)
-                return make_record(
-                    key,
-                    kind="note",
-                    project=project,
-                    env=env,
-                    agent=name,
-                    seq=seq,
-                    prev=prev,
-                    name="signafaide.repair",
-                    content=c,
-                    ref=None,
-                    time=t,
-                )
-
-            note = self.state.append(b["chain"], build, lambda r: wire_record(r, self.store_content))
-            self.state.set_blocked(b["chain"], None)
-            self._blocked.pop(b["chain"], None)
-            self._halted = None
-            out.append(
-                {
-                    "chain": b["chain"],
-                    "blocked": b,
-                    "held": str(path),
-                    "records": len(recs),
-                    "new_key": new_key,
-                    "note": record_hash(note),
-                }
+        def build(seq, prev, prev_time):
+            t, c = self._timed(content, prev_time, name, scope)
+            return make_record(
+                key,
+                kind="note",
+                project=project,
+                env=env,
+                agent=name,
+                seq=seq,
+                prev=prev,
+                name="signafaide.repair",
+                content=c,
+                ref=None,
+                time=t,
             )
-        return out
+
+        note = self.state.append(chain, build, lambda r: wire_record(r, self.store_content))
+        self.state.set_blocked(chain, None)
+        self._blocked.pop(chain, None)
+        self._halted = None
+        return {
+            "chain": chain,
+            "blocked": blocked,
+            "held": str(path),
+            "records": len(recs),
+            "new_key": new_key,
+            "note": record_hash(note),
+        }
+
+    def _set_aside_too_old(self, chain: str, e: SignafaideError, batch: List[dict]) -> bool:
+        """The witness refused a record as more than 7 days old (``too_old``, §3.1, §9
+        MAX_RECORD_AGE): it never takes it, so sending it again cannot help. When this machine's
+        clock agrees that the record is that old, the records from it to the end of the chain go
+        to ``held/`` (kept, still verifiable locally) and a signed ``signafaide.repair`` note with
+        code ``too_old`` marks the gap, with the same key; the agent's newer records then ship.
+        One warning line says so. Returns False when the clocks disagree: the chain then stays
+        blocked until a person looks (``signafaide repair``), and nothing is sent again by itself."""
+        named = ((e.body or {}).get("error") or {}).get("record") or {}
+        first = next((r for r in batch if r["envelope"]["seq"] == named.get("seq")), batch[0])
+        t = first["envelope"]["time"]
+        if (parse_time(now()) - parse_time(t)).total_seconds() * 1000 <= MAX_RECORD_AGE_MS:
+            return False
+        seq = first["envelope"]["seq"]
+        reason = f"seq {seq} has time {t}, more than 7 days before the witness received it ({named.get('server_time') or 'its clock'}): the witness never takes a record that old"
+        try:
+            done = self._hold(chain, seq, "too_old", reason, rotate=False)
+        except StateError as err:
+            log.warning("signafaide: %s: could not set the records refused as too old aside: %s", chain, err)
+            return False
+        log.warning(
+            "signafaide: %s: %s from seq %s (written %s) were more than 7 days old when they reached the witness, "
+            "which refuses them (too_old). They are kept on this machine in %s, still verifiable with `signafaide verify`, "
+            "and a signed note marks the gap; newer records ship.",
+            chain,
+            plural(done["records"], "record"),
+            seq,
+            t,
+            done["held"],
+        )
+        return True
 
     # --- status -------------------------------------------------------------
 

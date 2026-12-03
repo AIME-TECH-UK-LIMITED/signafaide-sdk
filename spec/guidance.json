@@ -186,9 +186,9 @@
     },
     {
       "code": "too_old",
-      "status": 0,
-      "means": "A chain written locally before the opt-in starts more than 7 days ago. The service accepts records only up to 7 days old (an agent key's valid_from is at most 7 days before its registration, spec §2.4), so that chain stays local.",
-      "fix": "Nothing to repair: the local chain still verifies with `signafaide verify`, and new records of that agent start a new chain that ships. Opt in sooner next time."
+      "status": 400,
+      "means": "A record's time is more than 7 days before the witness received it (spec §3.1, §9 MAX_RECORD_AGE), so the witness never takes it. The SDK keeps it on this machine and, when this machine's clock agrees, sets it aside with a signed note that marks the gap, so newer records ship. Also given (status 0) to a chain written locally before the opt-in that starts more than 7 days ago: it stays local.",
+      "fix": "Usually nothing: the records are kept in .signafaide/held/ and still verify with `signafaide verify`. If `signafaide status` shows the chain BLOCKED with too_old, this machine's clock and the witness's disagree: check the clock (NTP), then run `signafaide repair --agent <agent>`. To avoid gaps, let an offline agent reach the witness within 7 days."
     },
     {
       "code": "chain_exists",

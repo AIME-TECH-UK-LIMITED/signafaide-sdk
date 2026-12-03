@@ -38,6 +38,20 @@ import { configure, recordingDisabled, type Recorder } from "./runtime.js";
 import { VERSION } from "./version.js";
 import type { CallNote } from "./checks.js";
 import { noteLine } from "./notes.js";
+import {
+  REFUSED_PREFIX,
+  RETRY_PREFIX,
+  UNKNOWN_PREFIX,
+  decisionMeta,
+  idempotency as idempotencyConfig,
+  providerRef,
+  refusedMessage,
+  tellWouldRefuse,
+  type Begun,
+  type CallState,
+  type IdempotencyConfig,
+  type IdempotencyOption,
+} from "./calls.js";
 
 export interface GatewayOptions {
   /** The MCP server to run, and its arguments. */
@@ -66,6 +80,26 @@ export interface GatewayOptions {
   forwardSignals?: boolean;
   /** How long the server gets to exit after a signal before it is killed (default 5000 ms). */
   killAfterMs?: number;
+  /** Spec 1.2: per tool (the server's own name), how its calls' idempotency keys and states are
+   * tracked (§2.9; see `RecordOptions.idempotency`). */
+  idempotency?: Record<string, IdempotencyOption>;
+}
+
+/** The value a receipt pointer reads in an MCP tool result: its `structuredContent` when it has
+ * one, else the JSON of its first text item, else the result itself. */
+function mcpResult(output: unknown): unknown {
+  if (!output || typeof output !== "object") return output;
+  const o = output as { structuredContent?: unknown; content?: unknown };
+  if (o.structuredContent && typeof o.structuredContent === "object") return o.structuredContent;
+  const first = Array.isArray(o.content) ? (o.content[0] as { type?: unknown; text?: unknown }) : undefined;
+  if (first?.type === "text" && typeof first.text === "string") {
+    try {
+      return JSON.parse(first.text);
+    } catch {
+      return output;
+    }
+  }
+  return output;
 }
 
 export interface GatewayResult {
@@ -189,12 +223,20 @@ class Gateway {
   private toldDeclare = false;
   private done = false;
 
+  /** Idempotency keys and call states per tool (§2.9), and tracked calls by decision hash. */
+  private readonly idem = new Map<string, IdempotencyConfig>();
+  private readonly begun = new Map<string, Begun>();
+
   constructor(private readonly opts: GatewayOptions) {
     this.input = opts.stdin ?? process.stdin;
     this.out = opts.stdout ?? process.stdout;
     this.err = opts.stderr ?? process.stderr;
     this.prefix = opts.namePrefix ?? "";
     this.strictTools = new Set(opts.strictTools ?? []);
+    for (const [t, o] of Object.entries(opts.idempotency ?? {})) {
+      const cfg = idempotencyConfig(o);
+      if (cfg) this.idem.set(t, cfg);
+    }
     // One entry per gateway in the agent's tool list (§8 tools/<agent>.json): its prefix, or
     // else its command line, so two servers of one agent never replace each other's tools.
     this.source = `gateway:${this.prefix || sha256Hex(new TextEncoder().encode([opts.command, ...(opts.args ?? [])].join("\0"))).slice(0, 8)}`;
@@ -427,6 +469,40 @@ class Gateway {
     // Where a strict call's protection comes from (§8, SDK 0.5.2).
     if (plan?.strict && plan.protectedBy.length) meta.protected_by = plan.protectedBy;
     else if (!plan && strictCode) meta.protected_by = ["code"];
+    // Spec 1.2 §2.9: the call's idempotency key; the On retry rule refuses a retry here, unforwarded.
+    let b: Begun | null = null;
+    const cfg = this.idem.get(tool);
+    if (cfg) {
+      b = this.rec.calls.begin(
+        name,
+        this.opts.agent || this.rec.defaultAgent,
+        toJsonable(params.arguments) ?? null,
+        cfg,
+      );
+      if (b.wouldRefuse && cfg.on && b.earlier) {
+        const message = refusedMessage(tool, b);
+        try {
+          this.rec.write(
+            "note",
+            REFUSED_PREFIX + b.earlier.decision,
+            { tool: name, idempotency_key: b.key, earlier: b.earlier.decision, earlier_state: b.earlier.state },
+            { agent: this.opts.agent, storeContent: this.opts.storeContent },
+          );
+        } catch (e) {
+          this.diag(`could not write the refused-retry note of ${tool}: ${(e as Error).message}`);
+        }
+        this.diag(message);
+        return key === undefined
+          ? { drop: true }
+          : {
+              reply: this.checkError(
+                msg.id,
+                new SignafaideBlocked(message, "blocked", { tool: name, ruledBy: "client", check: "retry" }),
+              ),
+            };
+      }
+      meta.call = decisionMeta(b);
+    }
     let decision: SignedRecord;
     try {
       const content = { input: toJsonable(params.arguments) ?? null, meta } as Record<string, unknown>;
@@ -450,6 +526,7 @@ class Gateway {
             ),
           };
     }
+    if (b) this.tracked(decision, b, tool);
     if (plan) return this.checked(msg, key, name, decision, plan);
     if (key === undefined) {
       // A notification: no answer will come, so no outcome. A strict one still waits for its receipt.
@@ -488,6 +565,7 @@ class Gateway {
       (e) => {
         const err = e instanceof SignafaideError ? e : new SignafaideError((e as Error).message);
         this.rec.noteStrictRefused(name, err);
+        this.callEnded(decision, "not_run");
         if (call.state === "cancelled") return gone();
         this.calls.delete(key);
         return { reply: this.error(msg.id, `${err.message} (${name} is protected and did not run)`, err.code) };
@@ -738,10 +816,75 @@ class Gateway {
     const checks = call.checked
       ? outcomeChecks(how.ran ?? true, how.ruling ?? call.ruling ?? "not_asked", how.results ?? [])
       : undefined;
-    this.write(call.name, call.decision, content, checks);
+    // A call cancelled while it waited for its receipt or ruling was never forwarded.
+    this.write(call.name, call.decision, content, checks, how.ran === false || call.state === "waiting");
   }
 
-  private write(name: string, decision: SignedRecord, content: Record<string, unknown>, checks?: Json): void {
+  /** Spec 1.2 §2.9: a tracked call's decision is written. */
+  private tracked(decision: SignedRecord, b: Begun, tool: string): void {
+    const h = recordHash(decision);
+    this.rec.calls.written(b, h, decision.envelope.time);
+    this.begun.set(h, b);
+    if (b.earlier) {
+      try {
+        this.rec.write(
+          "note",
+          `${RETRY_PREFIX}${b.earlier.decision.slice(0, 32)}/${h.slice(0, 32)}`,
+          { tool: b.tool, retry_of: b.earlier.decision, decision: h },
+          { agent: decision.envelope.agent, storeContent: this.opts.storeContent },
+        );
+      } catch (e) {
+        this.diag(`could not write the retry note of ${tool}: ${(e as Error).message}`);
+      }
+    }
+    if (b.wouldRefuse) tellWouldRefuse(tool, b);
+  }
+
+  /** Spec 1.2 §2.9: a tracked call ended with `state`; an unknown one gets its note. */
+  private callEnded(decision: SignedRecord, state: CallState): void {
+    const h = recordHash(decision);
+    const b = this.begun.get(h);
+    if (!b) return;
+    this.begun.delete(h);
+    this.rec.calls.ended(b, state);
+    if (state === "unknown") {
+      try {
+        this.rec.write(
+          "note",
+          UNKNOWN_PREFIX + h,
+          { tool: b.tool, decision: h },
+          { agent: decision.envelope.agent, storeContent: this.opts.storeContent },
+        );
+      } catch (e) {
+        this.diag(`could not write the unknown-outcome note of ${b.tool}: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  private write(
+    name: string,
+    decision: SignedRecord,
+    content: Record<string, unknown>,
+    checks?: Json,
+    notForwarded = false,
+  ): void {
+    // Spec 1.2 §2.9: the call's state. The server answered (a result, a tool error or a JSON-RPC
+    // error): confirmed. No answer (cancelled, the server exited, the id reused): unknown.
+    const b = this.begun.get(recordHash(decision));
+    let state: CallState | null = null;
+    if (b) {
+      const ran = !(notForwarded || (checks as { ran?: unknown } | undefined)?.ran === false);
+      const type = (content.error as { type?: unknown } | undefined)?.type;
+      state = !ran
+        ? "not_run"
+        : type === "Cancelled" || type === "UpstreamExited" || type === "NoAnswer"
+          ? "unknown"
+          : "confirmed";
+      const m: Record<string, unknown> = { state };
+      const ref = state === "confirmed" ? providerRef(mcpResult(content.output), b.cfg) : null;
+      if (ref !== null) m.provider_ref = ref;
+      content = { ...content, meta: { ...((content.meta as Record<string, unknown>) ?? {}), call: m } };
+    }
     try {
       this.rec.write("outcome", name, content, {
         agent: decision.envelope.agent,
@@ -753,6 +896,7 @@ class Gateway {
       // The call already ran (or was answered here): report, and never hold back its answer.
       this.diag(`could not write the outcome of ${name}: ${(e as Error).message}`);
     }
+    if (state) this.callEnded(decision, state);
   }
 
   // --- life cycle -----------------------------------------------------------------------
