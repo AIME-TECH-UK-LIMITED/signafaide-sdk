@@ -678,6 +678,8 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
                 head_sig: rc.head_sig.clone(),
             })
             .collect(),
+        batches: vec![],
+        receipt_heads: vec![],
         records: pack_records,
         anchors: vec![serde_json::to_value(&anchor).unwrap()],
         rule_sets: None,
@@ -685,6 +687,8 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
         export_sig: String::new(),
     })
     .unwrap();
+    // 1.2: a `/2` pack holds each batch and receipt head once (§7); a `/1` is left as it is.
+    compact_pack(&mut pack).unwrap();
     sign_export_with(&mut pack, &sk);
     Fixture {
         records,
@@ -1341,9 +1345,7 @@ pub fn hybrid_tampered() -> Vec<(&'static str, &'static str, Value, Inputs)> {
         }), inputs()),
         ("record_sig", "spec 1.2: the customer's manifest and the pack give different ML-DSA-65 keys for the agent key", hybrid.clone(), hybrid_inputs(other_pq)),
         ("batch_sig", "spec 1.2: a batch signature's ML-DSA-65 half stripped", edit(&|p| {
-            for r in p["records"].as_array_mut().unwrap().iter_mut().take(3) {
-                r["receipt"]["batch_sig"] = strip_pq(&r["receipt"]["batch_sig"]);
-            }
+            p["batches"][0]["batch_sig"] = strip_pq(&p["batches"][0]["batch_sig"]);
         }), inputs()),
         ("batch_sig", "spec 1.2: the pinned keys list the hybrid witness key without its ML-DSA-65 half: its hybrid signatures are refused", hybrid.clone(), Inputs {
             keys: Some(no_pq_keys),
@@ -1360,6 +1362,29 @@ pub fn hybrid_tampered() -> Vec<(&'static str, &'static str, Value, Inputs)> {
         }), inputs()),
         ("schema", "spec 1.2: a signafaide-pack/1 that holds ML-DSA-65 keys", edit(&|p| {
             p["format"] = json!(PACK_FORMAT);
+        }), inputs()),
+        ("schema", "spec 1.2: a shared batch removed from the pack: a receipt names a batch the pack does not hold", edit(&|p| {
+            p["batches"].as_array_mut().unwrap().remove(1);
+        }), inputs()),
+        ("schema", "spec 1.2: a shared receipt head removed from the pack: a receipt names a head the pack does not hold", edit(&|p| {
+            p["receipt_heads"].as_array_mut().unwrap().remove(1);
+        }), inputs()),
+        ("schema", "spec 1.2: a shared batch changed after the service signed it: its receipts name a batch the pack does not hold", edit(&|p| {
+            p["batches"][0]["batch"]["size"] = json!(4);
+        }), inputs()),
+        ("batch_sig", "spec 1.2: the shared signatures of the two batches swapped", edit(&|p| {
+            let a = p["batches"][0]["batch_sig"].take();
+            p["batches"][0]["batch_sig"] = p["batches"][1]["batch_sig"].take();
+            p["batches"][1]["batch_sig"] = a;
+        }), inputs()),
+        ("head_sig", "spec 1.2: the shared signatures of the two receipt heads swapped", edit(&|p| {
+            let a = p["receipt_heads"][0]["head_sig"].take();
+            p["receipt_heads"][0]["head_sig"] = p["receipt_heads"][1]["head_sig"].take();
+            p["receipt_heads"][1]["head_sig"] = a;
+        }), inputs()),
+        ("schema", "spec 1.2: a signafaide-pack/2 receipt that holds its batch signature itself", edit(&|p| {
+            let sig = p["batches"][0]["batch_sig"].clone();
+            p["records"][0]["receipt"]["batch_sig"] = sig;
         }), inputs()),
     ]
 }
@@ -2258,4 +2283,26 @@ fn key_lifecycle(v: &Value) -> Value {
 /// stale state, as both SDKs implement it (`staleTransition`, `stale_transition`).
 fn stale_transitions() -> Value {
     serde_json::from_str(r#"[{"name": "the held object's signer revoked or no longer held: the clock starts", "state": {"since": null, "refused": null, "retry": null}, "event": {"type": "signer_bad"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-21T12:00:00.000Z", "refused": null, "retry": null}}, {"name": "the signer still bad: an earlier since stays", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}, "event": {"type": "signer_bad"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}}, {"name": "a refused signed item: the clock starts, the refusal kept for the words, a wait of 60 s", "state": {"since": null, "refused": null, "retry": null}, "event": {"type": "refused", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-21T12:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:01:00.000Z"}}}, {"name": "refused again: since stays, the refusal overwritten, the wait doubles", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 3, "until": "2026-11-21T11:59:00.000Z"}}, "event": {"type": "refused", "refused": {"cause": "unknown_key", "step": "signature", "key_id": "0f1e2d3c4b5a6978", "offered": 4}}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "unknown_key", "step": "signature", "key_id": "0f1e2d3c4b5a6978", "offered": 4}, "retry": {"failures": 4, "until": "2026-11-21T12:08:00.000Z"}}}, {"name": "the wait never passes an hour", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 10, "until": "2026-11-21T11:59:00.000Z"}}, "event": {"type": "refused", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 11, "until": "2026-11-21T13:00:00.000Z"}}}, {"name": "a wait ending more than an hour from now ends an hour from now", "state": {"since": null, "refused": null, "retry": {"failures": 2, "until": "2027-01-01T00:00:00.000Z"}}, "event": {"type": "network"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": null, "refused": null, "retry": {"failures": 2, "until": "2026-11-21T13:00:00.000Z"}}}, {"name": "an unsigned answer (304, null, empty) neither starts nor clears", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}, "event": {"type": "unsigned"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}}, {"name": "a network error neither starts nor clears", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}, "event": {"type": "network"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}}, {"name": "a key list change neither starts nor clears", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}, "event": {"type": "keys_changed"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}}, {"name": "a re-save neither starts nor clears", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}, "event": {"type": "resaved"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}}}, {"name": "only a verified object written clears, the wait too", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:05:00.000Z"}, "confirmed": true}, "event": {"type": "verified"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": null, "refused": null, "retry": null}}, {"name": "a since in the future counts as now", "state": {"since": "2999-01-01T00:00:00.000Z", "refused": null, "retry": null}, "event": {"type": "unsigned"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-21T12:00:00.000Z", "refused": null, "retry": null}}, {"name": "nothing held: a refusal waits but starts no clock", "state": {"since": null, "refused": null, "retry": null}, "event": {"type": "refused", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}}, "held": false, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": null, "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:01:00.000Z"}}}, {"name": "nothing held: a second refusal doubles the wait, still no clock", "state": {"since": null, "refused": {"cause": "step", "step": "reset", "key_id": null, "offered": null}, "retry": {"failures": 1, "until": "2026-11-21T11:59:30.000Z"}}, "event": {"type": "refused", "refused": {"cause": "step", "step": "reset", "key_id": null, "offered": null}}, "held": false, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": null, "refused": {"cause": "step", "step": "reset", "key_id": null, "offered": null}, "retry": {"failures": 2, "until": "2026-11-21T12:02:00.000Z"}}}, {"name": "nothing held: no signer, no clock", "state": {"since": null, "refused": null, "retry": null}, "event": {"type": "signer_bad"}, "held": false, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": null, "refused": null, "retry": null}}, {"name": "two processes: the earlier since stays", "state": {"since": "2026-11-21T12:00:00.000Z", "refused": null, "retry": null}, "event": {"type": "merge", "since": "2026-11-20T00:00:00.000Z"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}}, {"name": "two processes: a since in the future from the other counts as now", "state": {"since": null, "refused": null, "retry": null}, "event": {"type": "merge", "since": "2999-01-01T00:00:00.000Z"}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-21T12:00:00.000Z", "refused": null, "retry": null}}, {"name": "a pull that began stale and did not clear: the mark is confirmed (noted from now on)", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}, "event": {"type": "pull_done", "stale_before": true}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null, "confirmed": true}}, {"name": "a pull that began fresh: not confirmed (a one-off glitch is never noted)", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}, "event": {"type": "pull_done", "stale_before": false}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null}}, {"name": "a refusal keeps the confirmation", "state": {"since": "2026-11-20T00:00:00.000Z", "refused": null, "retry": null, "confirmed": true}, "event": {"type": "refused", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}}, "held": true, "now": "2026-11-21T12:00:00.000Z", "expect": {"since": "2026-11-20T00:00:00.000Z", "refused": {"cause": "step", "step": "prev", "key_id": "a1b2c3d4e5f60718", "offered": 3}, "retry": {"failures": 1, "until": "2026-11-21T12:01:00.000Z"}, "confirmed": true}}]"#).unwrap()
+}
+
+#[cfg(test)]
+mod shared_receipts {
+    use super::*;
+
+    /// 1.2: a `/2` pack's shared batches and heads put back into its receipts give exactly the
+    /// receipts the witness signed (what replay and other readers show); a `/1` pack is untouched.
+    #[test]
+    fn a_compact_pack_expands_to_the_signed_receipts() {
+        let f = build(Build::Hybrid);
+        let full = pack_records_full(&f.pack).unwrap();
+        let got: Vec<Receipt> = full.iter().map(|r| from_value(&r["receipt"]).unwrap()).collect();
+        assert_eq!(got, f.receipts);
+        assert_eq!(f.pack["batches"].as_array().unwrap().len(), 2);
+        let v = build(Build::Valid);
+        assert!(v.pack.get("batches").is_none() && v.pack.get("receipt_heads").is_none());
+        assert_eq!(
+            &pack_records_full(&v.pack).unwrap(),
+            v.pack["records"].as_array().unwrap()
+        );
+    }
 }

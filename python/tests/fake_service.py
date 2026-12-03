@@ -762,22 +762,31 @@ class FakeService:
         agent_keys = [k for a in agents for k in prj["agents"].get(a, {}).values()]
         # A pack with any ML-DSA-65 key is signafaide-pack/2 (1.2).
         hybrid = bool(pq_keys_of([self.key_doc])) or any("pq_public_key" in k for k in agent_keys)
+        # A /2 pack holds each batch and receipt head once (§7); compact_pack leaves a /1 as it is.
+        from signafaide.verifier import compact_pack
+
         return self.sign_export(
-            {
-                "format": "signafaide-pack/1" if not hybrid else "signafaide-pack/2",
-                "generated": now(),
-                "project": prj["project"],
-                "env": prj["env"],
-                "service_keys": strip_pq([self.key_doc]),
-                **({"service_pq_keys": pq_keys_of([self.key_doc])} if pq_keys_of([self.key_doc]) else {}),
-                "agent_keys": agent_keys,
-                "filter": {"agents": [agent] if agent else None, "from": from_, "to": to},
-                "heads": [prj["heads"][a] for a in agents if a in prj["heads"]],
-                "records": recs,
-                "anchors": [],
-                # The signed rule set versions (§7): every version this project holds, in version order.
-                **({"rule_sets": list(self.rule_items[prj["project"]])} if self.rule_items.get(prj["project"]) else {}),
-            }
+            compact_pack(
+                {
+                    "format": "signafaide-pack/1" if not hybrid else "signafaide-pack/2",
+                    "generated": now(),
+                    "project": prj["project"],
+                    "env": prj["env"],
+                    "service_keys": strip_pq([self.key_doc]),
+                    **({"service_pq_keys": pq_keys_of([self.key_doc])} if pq_keys_of([self.key_doc]) else {}),
+                    "agent_keys": agent_keys,
+                    "filter": {"agents": [agent] if agent else None, "from": from_, "to": to},
+                    "heads": [prj["heads"][a] for a in agents if a in prj["heads"]],
+                    "records": recs,
+                    "anchors": [],
+                    # The signed rule set versions (§7): every version this project holds, in version order.
+                    **(
+                        {"rule_sets": list(self.rule_items[prj["project"]])}
+                        if self.rule_items.get(prj["project"])
+                        else {}
+                    ),
+                }
+            )
         )
 
     def sign_export(self, pack):

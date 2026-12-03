@@ -651,7 +651,7 @@ fn time_clamp_vectors() {
 fn every_tampered_pack_fails_at_its_check() {
     let v = vectors();
     let tampered = v["tampered"].as_array().unwrap();
-    assert_eq!(tampered.len(), 69, "one tampered pack per rule");
+    assert_eq!(tampered.len(), 75, "one tampered pack per rule");
     for id in v["check_ids"].as_array().unwrap() {
         assert!(tampered.iter().any(|t| t["check"] == *id), "no tampered pack for {id}");
     }
@@ -1667,7 +1667,7 @@ fn hybrid_vectors() {
         .iter()
         .filter(|t| t["tamper"].as_str().unwrap().starts_with("spec 1.2"))
         .collect();
-    assert_eq!(tampered.len(), 10);
+    assert_eq!(tampered.len(), 16);
     let variants: Vec<&Value> = v["variants"]
         .as_array()
         .unwrap()

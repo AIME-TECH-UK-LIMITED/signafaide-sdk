@@ -156,6 +156,17 @@ class State:
         self.root = Path(root)
         #: Agent keys from a secret store, before the key files (``Recorder(key_provider=...)``).
         self.key_provider: Optional[KeyProvider] = None
+        #: Spec 1.2: called with (agent, scope, key, given) when a classical-only key (Ed25519, made
+        #: before 1.2) is loaded; ``given`` when it came from a secret store. The recorder sets it.
+        self.on_classical_key: Optional[Callable[[str, str, SigningKey, bool], None]] = None
+
+    def _loaded(self, agent: str, scope: str, key: SigningKey, given: bool, notify: bool) -> SigningKey:
+        if notify and not key.hybrid and self.on_classical_key is not None:
+            try:
+                self.on_classical_key(agent, scope, key, given)
+            except Exception:  # a notice never stops recording
+                pass
+        return key
 
     @classmethod
     def discover(cls, home: Optional[str] = None) -> "State":
@@ -534,7 +545,7 @@ class State:
                 "`signafaide keys rotate` on a machine with the key file, store the new file in your secret store, and keep the old one "
                 f"as {agent}.<key id>.key in .signafaide/agents/{scope + '/' if scope else ''}retired/"
             )
-        old = self.load_key(agent, create=False, scope=scope)
+        old = self.load_key(agent, create=False, scope=scope, notify=False)
         if old is None:
             raise StateError(
                 f"agent {agent} has no key to rotate; it gets one with its first record, or make one for a secret store with "
@@ -598,14 +609,20 @@ class State:
         return {"format": manifest_format(keys), "keys": keys}
 
     def load_key(
-        self, agent: str, create: bool = True, scope: str = "", created_at: Optional[str] = None
+        self,
+        agent: str,
+        create: bool = True,
+        scope: str = "",
+        created_at: Optional[str] = None,
+        notify: bool = True,
     ) -> Optional[SigningKey]:
         """*created_at*: for a key made now to sign records written earlier (drafts signed into a
-        live chain), its creation time, so it is valid from the first of them (§2.4)."""
+        live chain), its creation time, so it is valid from the first of them (§2.4). *notify*: tell
+        ``on_classical_key`` about a classical-only key (not while rotating it)."""
         given = self.provided_key(agent, scope)
         if given:
             try:
-                return key_from_file(given)
+                return self._loaded(agent, scope, key_from_file(given), True, notify)
             except (ValueError, TypeError) as e:
                 raise StateError(
                     f"the key given for agent {agent} ({agent_key_env_name(agent, scope)}) is not a valid key ({e})"
@@ -628,9 +645,10 @@ class State:
             return key if made else self.load_key(agent, create=False, scope=scope)
         try:
             doc = json.loads(path.read_text())
-            return key_from_file(doc)
+            key = key_from_file(doc)
         except (ValueError, KeyError, TypeError) as e:
             raise StateError(f"{path} is not a valid signafaide key file ({e}); restore it from backup") from None
+        return self._loaded(agent, scope, key, False, notify)
 
     def new_key_file(self, agent: str) -> Tuple[SigningKey, dict]:
         """A new agent key file ``{agent, key_id, public_key, private_key, created}`` (§8), not

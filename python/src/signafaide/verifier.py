@@ -714,7 +714,10 @@ def verify_pack(
     v.pq_conflicts = pq_conflicts
     v.rule_sets = pack.get("rule_sets")
     v.local_rules = pack.get("local_rules")
-    checks = v.run(pack["records"], pack["anchors"])
+    # 1.2: a /2 pack's receipts name their shared batch and head (§7); each record is checked
+    # with its full receipt.
+    records, v.unresolved = full_records(pack)
+    checks = v.run(records, pack["anchors"])
     return Report(
         checks,
         pack["project"],
@@ -887,7 +890,11 @@ def _pack_errors(pack: Any) -> Optional[str]:
     for k in fields:
         if k not in pack:
             return f"missing field `{k}`"
-    extra = sorted(set(pack) - set(fields) - {"project_name", "rule_sets", "local_rules", "service_pq_keys"})
+    extra = sorted(
+        set(pack)
+        - set(fields)
+        - {"project_name", "rule_sets", "local_rules", "service_pq_keys", "batches", "receipt_heads"}
+    )
     if extra:
         return f"unknown field `{extra[0]}`"
     if "project_name" in pack:
@@ -927,6 +934,11 @@ def _pack_errors(pack: Any) -> Optional[str]:
     hybrid = "service_pq_keys" in pack or any("pq_public_key" in k for k in pack["agent_keys"])
     if hybrid and pack["format"] == PACK_FORMAT:
         return f"a {PACK_FORMAT} pack holds no ML-DSA-65 keys ({PACK_FORMAT_2} does)"
+    if pack["format"] == PACK_FORMAT and ("batches" in pack or "receipt_heads" in pack):
+        return f"a {PACK_FORMAT} pack has no batches or receipt_heads (its receipts hold them)"
+    why = shared_entries(pack)[0]
+    if why:
+        return why
     try:
         attach_pq_keys({"keys": pack["service_keys"], "pq_keys": pack.get("service_pq_keys", [])})
     except ValueError as e:
@@ -945,6 +957,88 @@ def _pack_errors(pack: Any) -> Optional[str]:
         if _signed_head_errors(sh):
             return "heads holds an invalid head"
     return None
+
+
+_SHARED = (("batches", "batch", "batch_sig", "batch_hash"), ("receipt_heads", "head", "head_sig", "head_hash"))
+
+
+def shared_entries(pack: dict) -> Tuple[Optional[str], Dict[str, dict], Dict[str, dict]]:
+    """1.2: a ``signafaide-pack/2``'s shared ``batches`` and ``receipt_heads`` by the hash of their
+    batch and head, and why they are malformed (§7): each entry is exactly ``{batch, batch_sig}`` or
+    ``{head, head_sig}`` and held once. An entry no receipt names is not used."""
+    out: List[Dict[str, dict]] = []
+    for name, item, sig, _ in _SHARED:
+        entries = pack.get(name, [])
+        if not isinstance(entries, list):
+            return f"`{name}` must be a list", {}, {}
+        idx: Dict[str, dict] = {}
+        for e in entries:
+            if not (isinstance(e, dict) and set(e) == {item, sig} and isinstance(e[sig], str)):
+                return f"a {name} entry is {{{item}, {sig}}}", {}, {}
+            h = hash_json(e[item])
+            if h in idx:
+                return f"{name} holds the same {item} twice", {}, {}
+            idx[h] = e
+        out.append(idx)
+    return None, out[0], out[1]
+
+
+def full_records(pack: dict) -> Tuple[list, Dict[int, str]]:
+    """The pack's records with full receipts (§3.4), and why a record has none (check 1): a /1
+    pack's as they are; in a /2 pack each receipt's ``batch_hash`` and ``head_hash`` replaced by the
+    shared entries they name (§7)."""
+    if pack["format"] != PACK_FORMAT_2:
+        return pack["records"], {}
+    _, batches, heads = shared_entries(pack)
+    out: list = []
+    errors: Dict[int, str] = {}
+    for i, r in enumerate(pack["records"]):
+        rc = r.get("receipt") if isinstance(r, dict) else None
+        if not isinstance(rc, dict):
+            out.append(r)
+            continue
+        held = [k for k in ("batch", "batch_sig", "head", "head_sig") if k in rc]
+        bh, hh = rc.get("batch_hash"), rc.get("head_hash")
+        if held:
+            errors[i] = f"a {PACK_FORMAT_2} receipt names its batch and head by hash and holds no {held[0]}"
+        elif not isinstance(bh, str) or bh not in batches:
+            errors[i] = f"receipt.batch_hash '{bh if isinstance(bh, str) else ''}' names no entry of batches"
+        elif not isinstance(hh, str):
+            errors[i] = "receipt.head_hash is missing"
+        elif hh not in heads:
+            errors[i] = f"receipt.head_hash '{hh}' names no entry of receipt_heads"
+        if i in errors:
+            out.append(r)
+            continue
+        full = {k: v for k, v in rc.items() if k != "head_hash"}
+        full.update(batches[bh])
+        full.update(heads[hh])
+        out.append({**r, "receipt": full})
+    return out, errors
+
+
+def compact_pack(pack: dict) -> dict:
+    """1.2 (§7): a ``signafaide-pack/2`` with its receipts in their shared form (each batch and
+    receipt head once, in order of the first record that names it); a /1 pack as it is."""
+    if pack.get("format") != PACK_FORMAT_2:
+        return pack
+    lists: Dict[str, list] = {"batches": [], "receipt_heads": []}
+    seen: Dict[Tuple[str, str], str] = {}
+    records = []
+    for r in pack["records"]:
+        rc = dict(r["receipt"])
+        for name, item, sig, ref in _SHARED:
+            v, s = rc.pop(item), rc.pop(sig)
+            h = hash_json(v)
+            if (item, h) in seen and seen[(item, h)] != s:
+                raise ValueError(f"two receipts give the {item} {h} different signatures")
+            if (item, h) not in seen:
+                seen[(item, h)] = s
+                lists[name].append({item: v, sig: s})
+            if ref == "head_hash":
+                rc[ref] = h
+        records.append({**r, "receipt": rc})
+    return {**pack, **lists, "records": records}
 
 
 def _malformed(why: str, independent: Dict[str, bool]) -> Report:
@@ -1085,6 +1179,8 @@ class _Verifier:
         self.batch_kinds: Dict[Tuple[str, str], str] = {}
         self.export_kind: Optional[str] = None
         self.pq_conflicts: List[str] = []
+        # 1.2: why a /2 pack's record could not be given its full receipt, by index (check 1).
+        self.unresolved: Dict[int, str] = {}
         self.recs: list = []
         self.generated_ms = _epoch_ms(generated) if generated else None
         self.from_ms = _epoch_ms(self.filter["from"]) if self.filter["from"] is not None else None
@@ -1212,6 +1308,9 @@ class _Verifier:
         recs = []
         for i, r in enumerate(raw):
             self.acc[0].checked += 1
+            if i in self.unresolved:
+                self.acc[0].fail(f"record[{i}]", self.unresolved[i])
+                continue
             # A local draft (§8): no project or env yet, signed over domain `draft`.
             draft = self.local and isinstance(r, dict) and r.get("draft") is True
             errs = draft_errors(r) if draft else record_errors(r)

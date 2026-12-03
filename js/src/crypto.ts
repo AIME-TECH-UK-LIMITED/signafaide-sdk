@@ -37,12 +37,48 @@ const encoder = new TextEncoder();
  * pure-JS ones stay for browsers and edge runtimes. Same results, about 20 times faster. */
 let nativeSha256: ((data: Uint8Array) => Uint8Array) | null = null;
 let nativeVerify: ((publicKey: Uint8Array, message: Uint8Array, sig: Uint8Array) => boolean) | null = null;
+
+/** ML-DSA-65 (FIPS 204, empty context): a key from its 32-byte seed, signing and verifying. */
+export interface MlDsa65 {
+  readonly name: string;
+  /** The public key and a private handle only this implementation's `sign` reads. */
+  keygen(seed: Uint8Array): { publicKey: Uint8Array; secret: unknown };
+  sign(secret: unknown, message: Uint8Array): Uint8Array;
+  verify(publicKey: Uint8Array, message: Uint8Array, sig: Uint8Array): boolean;
+}
+
+/** Pure JS, for browsers, edge runtimes and Node releases without ML-DSA in node:crypto. */
+export const NOBLE_ML_DSA_65: MlDsa65 = {
+  name: "@noble/post-quantum",
+  keygen: (seed) => {
+    const kp = ml_dsa65.keygen(seed);
+    return { publicKey: kp.publicKey, secret: kp.secretKey };
+  },
+  sign: (secret, message) => ml_dsa65.sign(message, secret as Uint8Array),
+  verify: (publicKey, message, sig) => ml_dsa65.verify(sig, message, publicKey),
+};
+
+/** The runtime's own ML-DSA-65, asked for once at first use; null when it has none. */
+let nativeMlDsa: (() => MlDsa65 | null) | null = null;
+let mlDsaChosen: MlDsa65 | null = null;
+
 export function useNativeCrypto(impl: {
   sha256?: (data: Uint8Array) => Uint8Array;
   verify?: (publicKey: Uint8Array, message: Uint8Array, sig: Uint8Array) => boolean;
+  mlDsa65?: () => MlDsa65 | null;
 }): void {
   nativeSha256 = impl.sha256 ?? null;
   nativeVerify = impl.verify ?? null;
+  nativeMlDsa = impl.mlDsa65 ?? null;
+  mlDsaChosen = null;
+}
+
+/** The ML-DSA-65 in use: the runtime's (node:crypto on Node 24.7 and later) when it has one, else
+ * @noble/post-quantum. Both make the same public key from a seed and verify each other's
+ * signatures; only the speed differs. */
+export function mlDsa65(): MlDsa65 {
+  if (!mlDsaChosen) mlDsaChosen = nativeMlDsa?.() ?? NOBLE_ML_DSA_65;
+  return mlDsaChosen;
 }
 const digest = (data: Uint8Array): Uint8Array => (nativeSha256 ? nativeSha256(data) : sha256(data));
 
@@ -134,9 +170,10 @@ export class SigningKey {
   readonly pqPublicKey: Uint8Array | null;
   readonly #seed: Uint8Array;
   readonly #pqSeed: Uint8Array | null;
-  readonly #pqSecret: Uint8Array | null;
+  /** The ML-DSA-65 private half, with the implementation that made it (it alone can read it). */
+  readonly #pq: { impl: MlDsa65; secret: unknown } | null;
 
-  constructor(seed: Uint8Array, pqSeed: Uint8Array | null = null) {
+  constructor(seed: Uint8Array, pqSeed: Uint8Array | null = null, impl: MlDsa65 = mlDsa65()) {
     if (seed.length !== 32) throw new Error("an Ed25519 seed is 32 bytes");
     if (pqSeed !== null && pqSeed.length !== 32) throw new Error("an ML-DSA-65 seed is 32 bytes");
     this.#seed = seed;
@@ -144,12 +181,12 @@ export class SigningKey {
     this.keyId = keyId(this.publicKey);
     this.#pqSeed = pqSeed;
     if (pqSeed) {
-      const kp = ml_dsa65.keygen(pqSeed);
+      const kp = impl.keygen(pqSeed);
       this.pqPublicKey = kp.publicKey;
-      this.#pqSecret = kp.secretKey;
+      this.#pq = { impl, secret: kp.secret };
     } else {
       this.pqPublicKey = null;
-      this.#pqSecret = null;
+      this.#pq = null;
     }
   }
 
@@ -175,7 +212,7 @@ export class SigningKey {
   sign(domain: Domain, hashHex: string): string {
     const m = signedMessage(domain, hashHex);
     const edSig = b64url(ed.sign(m, this.#seed));
-    return this.#pqSecret ? `${edSig}.${b64url(ml_dsa65.sign(m, this.#pqSecret))}` : edSig;
+    return this.#pq ? `${edSig}.${b64url(this.#pq.impl.sign(this.#pq.secret, m))}` : edSig;
   }
 }
 
@@ -205,7 +242,7 @@ export function sigKind(
     const pq = b64urlDecode(pqPublicKeyB64);
     const pqSig = b64urlDecode(parts[1]!);
     if (pq.length !== ML_DSA_65_PUBLIC_KEY_BYTES || pqSig.length !== ML_DSA_65_SIGNATURE_BYTES) return null;
-    return ml_dsa65.verify(pqSig, m, pq) ? "hybrid" : null;
+    return mlDsa65().verify(pq, m, pqSig) ? "hybrid" : null;
   } catch {
     return null;
   }

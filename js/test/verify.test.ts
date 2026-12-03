@@ -50,6 +50,16 @@ function header(root: string): { hash: string; header: string } {
 const ctx = useProject({ optIn: true });
 const failed = (r: Report) => r.checks.filter((c) => c.status === "fail").map((c) => c.id);
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+/** The signed head a record's receipt names: held in a /1 receipt, shared in a /2 pack (§7). */
+const receiptHead = (p: any, rec: any) =>
+  "head_hash" in rec.receipt
+    ? p.receipt_heads.find((h: any) => hashJson(h.head) === rec.receipt.head_hash)
+    : { head: rec.receipt.head, head_sig: rec.receipt.head_sig };
+/** Each distinct [batch_hash, batch] of a pack, /1 or /2. */
+const batchEntries = (p: any): [string, any][] =>
+  p.batches
+    ? p.batches.map((b: any) => [hashJson(b.batch), b.batch])
+    : [...new Map<string, any>(p.records.map((r: any) => [r.receipt.batch_hash, r.receipt.batch])).entries()];
 let pack: any;
 let keys: any[];
 
@@ -100,7 +110,15 @@ describe("pack verifier", () => {
       "signatures: records: 5 hybrid (Ed25519 + ML-DSA-65), 0 classical only (Ed25519); export statement: hybrid",
     );
     expect(pack.format).toBe("signafaide-pack/2");
-    expect(pack.records.every((x: any) => x.sig.includes(".") && x.receipt.batch_sig.includes("."))).toBe(true);
+    expect(pack.records.every((x: any) => x.sig.includes("."))).toBe(true);
+    // Each batch and receipt head is held once in a /2 pack; receipts name them by hash (§7).
+    expect(pack.batches.length > 0 && pack.batches.every((b: any) => b.batch_sig.includes("."))).toBe(true);
+    expect(pack.receipt_heads.length > 0 && pack.receipt_heads.every((h: any) => h.head_sig.includes("."))).toBe(true);
+    expect(
+      pack.records.every(
+        (x: any) => "head_hash" in x.receipt && !["batch", "batch_sig", "head", "head_sig"].some((k) => k in x.receipt),
+      ),
+    ).toBe(true);
     expect(r.coverage).toEqual({ "claims-project": { declared: [], undeclared_recorded: [], declared_at_seq: null } });
     expect(noCounts(lines.at(-1))).toBe(`PASS${SCOPE}${pack.generated}`);
   });
@@ -151,7 +169,7 @@ describe("pack verifier", () => {
     end.filter.to = new Date(Date.parse(end.records.at(-1).envelope.time) + 1).toISOString(); // every kept record is before it
     expect(verifyPack(resign(end), keys).ok).toBe(true);
     end.filter.to = null;
-    end.heads = [{ head: end.records.at(-1).receipt.head, head_sig: end.records.at(-1).receipt.head_sig }];
+    end.heads = [receiptHead(end, end.records.at(-1))];
     const head = Object.values(getRecorder().state.chainHeads()) as any[];
     expect(failed(verifyPack(resign(end), keys, { heads: head }))).toEqual(["head_sig"]);
   });
@@ -193,13 +211,17 @@ describe("pack verifier", () => {
 
   it("catches an edited batch and a forked batch chain", () => {
     const edited = clone(pack);
+    // The shared batch is changed and its receipts point at it (§7), so the batch's own hash matches.
+    const entry = edited.batches.find((b: any) => b.batch.seq === 1);
+    const old = hashJson(entry.batch);
+    entry.batch.server_time = "2020-01-01T00:00:00.000Z";
     for (const rec of edited.records)
-      if (rec.receipt.batch.seq === 1) rec.receipt.batch.server_time = "2020-01-01T00:00:00.000Z";
+      if (rec.receipt.batch_hash === old) rec.receipt.batch_hash = hashJson(entry.batch);
     expect(failed(verifyPack(edited, keys))).toEqual(["chain", "batch_sig", "batch_chain"]);
     const rc = pack.records.at(-1).receipt;
-    rc.batch = { ...rc.batch, prev: "11".repeat(32) };
-    rc.batch_hash = hashJson(rc.batch);
-    rc.batch_sig = ctx.service.key.sign("batch", rc.batch_hash);
+    const forked = { ...batchEntries(pack).find(([h]) => h === rc.batch_hash)![1], prev: "11".repeat(32) };
+    rc.batch_hash = hashJson(forked);
+    pack.batches.push({ batch: forked, batch_sig: ctx.service.key.sign("batch", rc.batch_hash) }); // a service-signed fork
     expect(failed(verifyPack(pack, keys))).toEqual(["batch_chain"]);
   });
 
@@ -249,7 +271,7 @@ describe("pack verifier", () => {
   };
 
   const anchor = (height?: number, otsDigest?: string) => {
-    const seqs = new Map<string, number>(pack.records.map((r: any) => [r.receipt.batch_hash, r.receipt.batch.seq]));
+    const seqs = new Map<string, number>(batchEntries(pack).map(([h, b]) => [h, b.seq]));
     const bhs = [...seqs.keys()].sort((a, b) => seqs.get(a)! - seqs.get(b)!);
     const leaves = [...bhs, hashJson("other project batch")];
     const created = now();

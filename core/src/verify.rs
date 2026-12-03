@@ -672,12 +672,22 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         acc[0].fail("pack", NO_RECORDS);
     }
     let mut recs: Vec<Rec> = Vec::new();
-    for (i, raw) in pack.records.iter().enumerate() {
-        let parsed = from_value::<PackRecord>(raw).and_then(|r| {
-            r.envelope.validate()?;
-            consistent(&r, &pack)?;
-            Ok(r)
-        });
+    // 1.2: a `/2` pack's receipts name their shared batch and head (§7); each record is checked
+    // with its full receipt.
+    let full = match pack.full_records() {
+        Ok(f) => f,
+        Err(e) => return Ok(malformed(e.0, independent)),
+    };
+    for (i, raw) in full.iter().enumerate() {
+        let parsed = raw
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(from_value::<PackRecord>)
+            .and_then(|r| {
+                r.envelope.validate()?;
+                consistent(&r, &pack)?;
+                Ok(r)
+            });
         acc[0].checked += 1;
         match parsed.and_then(|r| Ok((r.envelope.record_hash()?, r))) {
             Ok((hash, r)) => recs.push(Rec {

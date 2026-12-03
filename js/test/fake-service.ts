@@ -18,7 +18,7 @@ import {
   verifySig,
 } from "../src/crypto.js";
 import { now, recordErrors, recordHash, registration } from "../src/records.js";
-import { exportStatement } from "../src/verifier.js";
+import { compactPack, exportStatement } from "../src/verifier.js";
 import * as C from "../src/checks.js";
 
 type Reply = [number, unknown];
@@ -812,24 +812,27 @@ export class FakeService {
     const servicePq = pqKeysOf([this.keyDoc]);
     // A pack with any ML-DSA-65 key is signafaide-pack/2 (1.2).
     const hybrid = servicePq.length > 0 || agentKeys.some((k: any) => "pq_public_key" in k);
-    return this.signExport({
-      format: hybrid ? "signafaide-pack/2" : "signafaide-pack/1",
-      generated: now(),
-      project: prj.project,
-      env: prj.env,
-      service_keys: stripPq([this.keyDoc]),
-      ...(servicePq.length ? { service_pq_keys: servicePq } : {}),
-      agent_keys: agentKeys,
-      filter: { agents: agent ? [agent] : null, from: from ?? null, to: to ?? null },
-      heads: [...agents].filter((a) => prj.heads.has(a)).map((a) => prj.heads.get(a)),
-      records: recs,
-      anchors: [],
-      // The signed rule set versions (§7): every version this project holds, in version order.
-      ...((this.ruleItems.get(prj.project) ?? []).length
-        ? { rule_sets: [...(this.ruleItems.get(prj.project) ?? [])] }
-        : {}),
-      export_sig: "",
-    });
+    // A /2 pack holds each batch and receipt head once (§7); compactPack leaves a /1 as it is.
+    return this.signExport(
+      compactPack({
+        format: hybrid ? "signafaide-pack/2" : "signafaide-pack/1",
+        generated: now(),
+        project: prj.project,
+        env: prj.env,
+        service_keys: stripPq([this.keyDoc]),
+        ...(servicePq.length ? { service_pq_keys: servicePq } : {}),
+        agent_keys: agentKeys,
+        filter: { agents: agent ? [agent] : null, from: from ?? null, to: to ?? null },
+        heads: [...agents].filter((a) => prj.heads.has(a)).map((a) => prj.heads.get(a)),
+        records: recs,
+        anchors: [],
+        // The signed rule set versions (§7): every version this project holds, in version order.
+        ...((this.ruleItems.get(prj.project) ?? []).length
+          ? { rule_sets: [...(this.ruleItems.get(prj.project) ?? [])] }
+          : {}),
+        export_sig: "",
+      }),
+    );
   }
 
   /** The export statement (§7): re-sign after the service itself changes a pack. */

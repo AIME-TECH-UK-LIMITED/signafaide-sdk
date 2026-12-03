@@ -152,6 +152,85 @@ export function signaturesLine(s: Signatures): string {
 export const PACK_FORMAT = "signafaide-pack/1";
 /** The pack format when any key in it is hybrid (spec 1.2); a reader of 1.2 takes both. */
 export const PACK_FORMAT_2 = "signafaide-pack/2";
+
+const SHARED = [
+  ["batches", "batch", "batch_sig", "batch_hash"],
+  ["receipt_heads", "head", "head_sig", "head_hash"],
+] as const;
+
+/** 1.2: a `signafaide-pack/2`'s shared `batches` and `receipt_heads` by the hash of their batch and
+ * head, and why they are malformed (§7): each entry is exactly `{batch, batch_sig}` or
+ * `{head, head_sig}` and held once. An entry no receipt names is not used. */
+export function sharedEntries(pack: any): { why: string | null; batches: Map<string, any>; heads: Map<string, any> } {
+  const out: Map<string, any>[] = [];
+  for (const [name, item, sig] of SHARED) {
+    const entries = pack[name] ?? [];
+    if (!Array.isArray(entries)) return { why: `\`${name}\` must be a list`, batches: new Map(), heads: new Map() };
+    const idx = new Map<string, any>();
+    for (const e of entries) {
+      if (!exactKeys(e, [item, sig]) || typeof e[sig] !== "string")
+        return { why: `a ${name} entry is {${item}, ${sig}}`, batches: new Map(), heads: new Map() };
+      const h = hashJson(e[item]);
+      if (idx.has(h)) return { why: `${name} holds the same ${item} twice`, batches: new Map(), heads: new Map() };
+      idx.set(h, e);
+    }
+    out.push(idx);
+  }
+  return { why: null, batches: out[0], heads: out[1] };
+}
+
+/** The pack's records with full receipts (§3.4), and why a record has none (check 1): a /1 pack's
+ * as they are; in a /2 pack each receipt's `batch_hash` and `head_hash` replaced by the shared
+ * entries they name (§7). */
+export function fullRecords(pack: any): { records: any[]; errors: Map<number, string> } {
+  const errors = new Map<number, string>();
+  if (pack.format !== PACK_FORMAT_2) return { records: pack.records, errors };
+  const { batches, heads } = sharedEntries(pack);
+  const records = pack.records.map((r: any, i: number) => {
+    const rc = r && typeof r === "object" ? r.receipt : undefined;
+    if (!rc || typeof rc !== "object" || Array.isArray(rc)) return r;
+    const held = ["batch", "batch_sig", "head", "head_sig"].find((k) => k in rc);
+    const bh = rc.batch_hash;
+    const hh = rc.head_hash;
+    if (held) errors.set(i, `a ${PACK_FORMAT_2} receipt names its batch and head by hash and holds no ${held}`);
+    else if (typeof bh !== "string" || !batches.has(bh))
+      errors.set(i, `receipt.batch_hash '${typeof bh === "string" ? bh : ""}' names no entry of batches`);
+    else if (typeof hh !== "string") errors.set(i, "receipt.head_hash is missing");
+    else if (!heads.has(hh)) errors.set(i, `receipt.head_hash '${hh}' names no entry of receipt_heads`);
+    if (errors.has(i)) return r;
+    const { head_hash: _, ...rest } = rc;
+    return { ...r, receipt: { ...rest, ...batches.get(bh), ...heads.get(hh) } };
+  });
+  return { records, errors };
+}
+
+/** 1.2 (§7): a `signafaide-pack/2` with its receipts in their shared form (each batch and receipt
+ * head once, in order of the first record that names it); a /1 pack as it is. */
+export function compactPack(pack: any): any {
+  if (pack.format !== PACK_FORMAT_2) return pack;
+  const lists: Record<string, any[]> = { batches: [], receipt_heads: [] };
+  const seen = new Map<string, string>();
+  const records = pack.records.map((r: any) => {
+    const rc = { ...r.receipt };
+    for (const [name, item, sig, ref] of SHARED) {
+      const v = rc[item];
+      const s = rc[sig];
+      delete rc[item];
+      delete rc[sig];
+      const h = hashJson(v);
+      const key = `${item}:${h}`;
+      if (seen.has(key) && seen.get(key) !== s)
+        throw new Error(`two receipts give the ${item} ${h} different signatures`);
+      if (!seen.has(key)) {
+        seen.set(key, s);
+        lists[name].push({ [item]: v, [sig]: s });
+      }
+      if (ref === "head_hash") rc[ref] = h;
+    }
+    return { ...r, receipt: rc };
+  });
+  return { ...pack, ...lists, records };
+}
 export interface DrandBeacon {
   chain: string;
   round: number;
@@ -851,8 +930,12 @@ export function verifyPack(pack: any, serviceKeys: KeyDoc[] | null, opts: PackOp
   );
   v.revoked = opts.revokedServiceKeys ?? [];
   v.pqConflicts = pqConflicts;
+  // 1.2: a /2 pack's receipts name their shared batch and head (§7); each record is checked with
+  // its full receipt.
+  const full = fullRecords(pack);
+  v.unresolved = full.errors;
   const report = new Report(
-    v.run(pack.records, pack.anchors),
+    v.run(full.records, pack.anchors),
     pack.project,
     pack.env,
     pack.records.length,
@@ -969,7 +1052,9 @@ function packError(pack: any): string | null {
         k !== "project_name" &&
         k !== "rule_sets" &&
         k !== "local_rules" &&
-        k !== "service_pq_keys",
+        k !== "service_pq_keys" &&
+        k !== "batches" &&
+        k !== "receipt_heads",
     )
     .sort();
   if (extra.length) return `unknown field \`${extra[0]}\``;
@@ -999,6 +1084,10 @@ function packError(pack: any): string | null {
   const hybrid = "service_pq_keys" in pack || pack.agent_keys.some((k: any) => "pq_public_key" in k);
   if (hybrid && pack.format === PACK_FORMAT)
     return `a ${PACK_FORMAT} pack holds no ML-DSA-65 keys (${PACK_FORMAT_2} does)`;
+  if (pack.format === PACK_FORMAT && ("batches" in pack || "receipt_heads" in pack))
+    return `a ${PACK_FORMAT} pack has no batches or receipt_heads (its receipts hold them)`;
+  const sharedWhy = sharedEntries(pack).why;
+  if (sharedWhy) return sharedWhy;
   try {
     attachPqKeys({ keys: pack.service_keys, pq_keys: pack.service_pq_keys ?? [] });
   } catch (e) {
@@ -1200,6 +1289,8 @@ class Verifier {
 
   // Spec 1.2: the kinds of verified signatures, for the report's `signatures`.
   pqConflicts: string[] = [];
+  /** 1.2: why a /2 pack's record could not be given its full receipt, by index (check 1). */
+  unresolved = new Map<number, string>();
   private clientKinds = new Map<any, SigKind>();
   private batchKinds = new Map<string, SigKind>();
   private exportKind: SigKind | null = null;
@@ -1290,6 +1381,11 @@ class Verifier {
     const out: Rec[] = [];
     raw.forEach((r, i) => {
       this.acc[0].checked++;
+      const why = this.unresolved.get(i);
+      if (why !== undefined) {
+        this.acc[0].fail(`record[${i}]`, why);
+        return;
+      }
       // A local draft (§8): no project or env yet, signed over domain `draft`.
       const draft = this.local && !!r && typeof r === "object" && r.draft === true;
       let errs = draft ? draftErrors(r) : recordErrors(r);
