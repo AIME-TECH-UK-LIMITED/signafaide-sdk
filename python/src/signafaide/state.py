@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from . import jcs
-from .crypto import SigningKey, b64url, b64url_decode
+from .crypto import MlDsaUnavailable, SigningKey, b64url, b64url_decode, mldsa_available
 from .records import (
     AGENT_RE,
     ENVS,
@@ -551,6 +551,10 @@ class State:
                 f"agent {agent} has no key to rotate; it gets one with its first record, or make one for a secret store with "
                 f"`signafaide keys create --agent {agent} --env {'live' if scope == 'live' else 'test'} --print`"
             )
+        # The new key is hybrid (1.2): when this Python cannot make one, stop before the old key is
+        # retired, so the agent keeps a key.
+        if not mldsa_available():
+            raise MlDsaUnavailable()
         self.retired_dir(scope).mkdir(parents=True, exist_ok=True)
         self.key_path(agent, scope).replace(self.retired_dir(scope) / f"{agent}.{old.key_id}.key")
         new = self.load_key(agent, scope=scope)

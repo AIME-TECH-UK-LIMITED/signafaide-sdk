@@ -46,6 +46,8 @@ from .crypto import (
     verify_sig,
     sig_kind,
     attach_pq_keys,
+    MlDsaUnavailable,
+    mldsa_available,
 )
 from .records import (
     AGENT_RE,
@@ -636,6 +638,15 @@ def verify_pack(
     why = _pack_errors(pack)
     if why:
         return _malformed(why, independent)
+    # A pack with ML-DSA-65 keys (1.2) cannot be checked without ML-DSA-65: say so, rather than fail
+    # its hybrid signatures as if they were bad.
+    if not mldsa_available() and (
+        "service_pq_keys" in pack
+        or any("pq_public_key" in k for k in pack["agent_keys"])
+        or any(k.get("pq_public_key") for k in (service_keys or []))
+        or any(k.get("pq_public_key") for k in (agent_keys or []))
+    ):
+        raise MlDsaUnavailable()
     warnings = []
     if service_keys is None:
         if not trust_embedded_keys or by_service:
@@ -975,7 +986,10 @@ def shared_entries(pack: dict) -> Tuple[Optional[str], Dict[str, dict], Dict[str
         for e in entries:
             if not (isinstance(e, dict) and set(e) == {item, sig} and isinstance(e[sig], str)):
                 return f"a {name} entry is {{{item}, {sig}}}", {}, {}
-            h = hash_json(e[item])
+            try:
+                h = hash_json(e[item])
+            except (ValueError, TypeError) as err:
+                return f"a {name} entry cannot be read: {err}", {}, {}
             if h in idx:
                 return f"{name} holds the same {item} twice", {}, {}
             idx[h] = e

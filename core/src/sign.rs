@@ -13,6 +13,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa65};
+use zeroize::{Zeroize, Zeroizing};
 
 /// Size of a raw ML-DSA-65 public key (FIPS 204, security category 3).
 pub const ML_DSA_65_PUBLIC_KEY_BYTES: usize = 1952;
@@ -102,7 +103,9 @@ pub fn key_id(public_key: &[u8; 32]) -> String {
 }
 
 /// A signing key: an Ed25519 key built from a 32-byte seed and, for a hybrid key (1.2), an
-/// ML-DSA-65 key built from its own 32-byte seed (FIPS 204 `xi`).
+/// ML-DSA-65 key built from its own 32-byte seed (FIPS 204 `xi`). Both halves wipe their secret
+/// material when dropped (`ZeroizeOnDrop`), so a clone is wiped when it is dropped too; the seed
+/// copies made while building or exporting a key are wiped as well.
 #[derive(Clone)]
 pub struct Keypair {
     ed: SigningKey,
@@ -120,18 +123,20 @@ impl Keypair {
 
     /// A hybrid key from its two independent seeds.
     pub fn from_seeds(ed_seed: &[u8; 32], pq_seed: &[u8; 32]) -> Self {
-        let xi = ml_dsa::B32::from(*pq_seed);
-        Keypair {
+        let mut xi = ml_dsa::B32::from(*pq_seed);
+        let k = Keypair {
             ed: SigningKey::from_bytes(ed_seed),
             pq: Some(Box::new(ml_dsa::SigningKey::<MlDsa65>::from_seed(&xi))),
-        }
+        };
+        xi.zeroize();
+        k
     }
 
     /// From a base64url (no padding) secret, the `SIGNAFAIDE_SERVICE_KEY` format: 32 bytes (an
     /// Ed25519 seed, a classical key) or 64 bytes (the Ed25519 seed, then the ML-DSA-65 seed: a
     /// hybrid key).
     pub fn from_seed_b64(s: &str) -> Result<Self> {
-        let bytes = b64url_decode(s.trim())?;
+        let bytes = Zeroizing::new(b64url_decode(s.trim())?);
         match bytes.len() {
             32 => Ok(Self::from_seed(&bytes[..].try_into().expect("32"))),
             64 => Ok(Self::from_seeds(
@@ -144,9 +149,10 @@ impl Keypair {
 
     /// The secret in the `from_seed_b64` format.
     pub fn secret_b64(&self) -> String {
-        let mut bytes = self.seed().to_vec();
-        if let Some(pq) = self.pq_seed() {
-            bytes.extend_from_slice(&pq);
+        let mut bytes = Zeroizing::new(Vec::with_capacity(64));
+        bytes.extend_from_slice(&*Zeroizing::new(self.seed()));
+        if let Some(pq) = self.pq_seed().map(Zeroizing::new) {
+            bytes.extend_from_slice(&*pq);
         }
         b64url(&bytes)
     }
@@ -158,9 +164,10 @@ impl Keypair {
     /// The ML-DSA-65 seed of a hybrid key.
     pub fn pq_seed(&self) -> Option<[u8; 32]> {
         self.pq.as_ref().map(|k| {
-            let s = k.to_seed();
+            let mut s = k.to_seed();
             let mut out = [0u8; 32];
             out.copy_from_slice(s.as_slice());
+            s.zeroize();
             out
         })
     }
@@ -224,6 +231,21 @@ pub fn parse_public_key(public_key_b64: &str) -> Result<[u8; 32]> {
 }
 
 /// Decode a base64url ML-DSA-65 public key (1952 bytes).
+/// A signature's form (§1, 1.2): a canonical base64url Ed25519 signature, alone or followed by `.`
+/// and a canonical base64url ML-DSA-65 signature. Check 1 of a pack, as in every SDK.
+pub fn sig_shape_ok(sig: &str) -> bool {
+    let mut parts = sig.split('.');
+    let ed = parts.next().map(b64url_decode);
+    let pq = parts.next().map(b64url_decode);
+    parts.next().is_none()
+        && matches!(ed, Some(Ok(e)) if e.len() == 64)
+        && match pq {
+            None => true,
+            Some(Ok(p)) => p.len() == ML_DSA_65_SIGNATURE_BYTES,
+            Some(Err(_)) => false,
+        }
+}
+
 pub fn parse_pq_public_key(pq_public_key_b64: &str) -> Result<Vec<u8>> {
     let raw = b64url_decode(pq_public_key_b64)?;
     if raw.len() != ML_DSA_65_PUBLIC_KEY_BYTES {
@@ -358,5 +380,30 @@ mod tests {
         let again = Keypair::from_seed_b64(&k.secret_b64()).unwrap();
         assert_eq!(again.pq_public_key_b64().unwrap(), pq);
         assert!(!Keypair::from_seed_b64(&classical.secret_b64()).unwrap().is_hybrid());
+    }
+}
+
+#[cfg(test)]
+mod zeroize_on_drop {
+    use super::*;
+    use zeroize::ZeroizeOnDrop;
+
+    fn wiped_on_drop<T: ZeroizeOnDrop>() {}
+
+    /// Every private part of a `Keypair`, the copies `Clone` makes included, wipes itself on drop:
+    /// the Ed25519 key and the ML-DSA-65 key (its seed and its expanded form). This fails to compile
+    /// when `ml-dsa` is built without its `zeroize` feature.
+    #[test]
+    fn every_private_part_of_a_key_is_wiped_on_drop() {
+        wiped_on_drop::<SigningKey>();
+        wiped_on_drop::<ml_dsa::SigningKey<MlDsa65>>();
+        wiped_on_drop::<ml_dsa::ExpandedSigningKey<MlDsa65>>();
+        let k = Keypair::from_seeds(&[1; 32], &[2; 32]);
+        let c = k.clone();
+        assert_eq!(c.secret_b64(), k.secret_b64());
+        assert_eq!(
+            Keypair::from_seed_b64(&k.secret_b64()).unwrap().pq_public_key(),
+            k.pq_public_key()
+        );
     }
 }

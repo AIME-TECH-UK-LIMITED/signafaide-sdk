@@ -408,7 +408,7 @@ def test_pack_without_bls_says_not_checked(v):
 
 
 def test_tampered_packs(v, bls):
-    assert len(v["tampered"]) == 75
+    assert len(v["tampered"]) == 82
     for case in v["tampered"]:
         keys, o = options(case, v, drand=bls)
         r = verify_pack(case["pack"], keys, **o)

@@ -668,7 +668,7 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
         project_name: None,
         env: Env::Live,
         service_keys: vec![sk_entry.clone()],
-        service_pq_keys: pq_keys_of(std::slice::from_ref(&sk_entry)),
+        service_pq_keys: Some(pq_keys_of(std::slice::from_ref(&sk_entry))).filter(|k| !k.is_empty()),
         agent_keys,
         filter: PackFilter::default(),
         heads: heads
@@ -678,8 +678,8 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
                 head_sig: rc.head_sig.clone(),
             })
             .collect(),
-        batches: vec![],
-        receipt_heads: vec![],
+        batches: None,
+        receipt_heads: None,
         records: pack_records,
         anchors: vec![serde_json::to_value(&anchor).unwrap()],
         rule_sets: None,
@@ -1303,6 +1303,16 @@ pub fn hybrid_variants() -> Vec<(&'static str, Value, Inputs)> {
     ]
 }
 
+/// The same bytes in base64url with a non-zero unused trailing bit: a spelling every reader refuses,
+/// since each byte string has exactly one (§1).
+pub fn noncanonical(s: &Value) -> Value {
+    let s = s.as_str().unwrap();
+    assert!(s.len() % 4 >= 2, "a spelling with unused bits");
+    const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let last = B64.iter().position(|&c| c == *s.as_bytes().last().unwrap()).unwrap();
+    json!(format!("{}{}", &s[..s.len() - 1], B64[last ^ 1] as char))
+}
+
 /// Drop the ML-DSA-65 half of a hybrid signature.
 pub fn strip_pq(sig: &Value) -> Value {
     json!(sig.as_str().unwrap().split('.').next().unwrap())
@@ -1314,6 +1324,12 @@ pub fn hybrid_tampered() -> Vec<(&'static str, &'static str, Value, Inputs)> {
     let inputs = || hybrid_inputs(hybrid_agent_keys_document());
     let edit = |f: &dyn Fn(&mut Value)| {
         let mut p = hybrid.clone();
+        f(&mut p);
+        p
+    };
+    let classical = valid_fixture().pack;
+    let edit_classical = |f: &dyn Fn(&mut Value)| {
+        let mut p = classical.clone();
         f(&mut p);
         p
     };
@@ -1381,6 +1397,29 @@ pub fn hybrid_tampered() -> Vec<(&'static str, &'static str, Value, Inputs)> {
             let a = p["receipt_heads"][0]["head_sig"].take();
             p["receipt_heads"][0]["head_sig"] = p["receipt_heads"][1]["head_sig"].take();
             p["receipt_heads"][1]["head_sig"] = a;
+        }), inputs()),
+        ("schema", "spec 1.2: a signafaide-pack/1 with an empty service_pq_keys", edit_classical(&|p| {
+            p["service_pq_keys"] = json!([]);
+        }), Inputs::default()),
+        ("schema", "spec 1.2: a signafaide-pack/1 with an empty batches list", edit_classical(&|p| {
+            p["batches"] = json!([]);
+        }), Inputs::default()),
+        ("schema", "spec 1.2: a signafaide-pack/1 with an empty receipt_heads list", edit_classical(&|p| {
+            p["receipt_heads"] = json!([]);
+        }), Inputs::default()),
+        ("schema", "spec 1.2: a signafaide-pack/2 with an empty service_pq_keys", edit(&|p| {
+            p["service_pq_keys"] = json!([]);
+        }), inputs()),
+        ("schema", "spec 1.2: the pack's service_pq_keys entry spelled with non-zero trailing bits (the same bytes, not canonical base64url)", edit(&|p| {
+            p["service_pq_keys"][0]["pq_public_key"] = noncanonical(&p["service_pq_keys"][0]["pq_public_key"]);
+        }), inputs()),
+        ("schema", "spec 1.2: a record signature's Ed25519 half spelled with non-zero trailing bits (the same bytes, not canonical base64url)", edit(&|p| {
+            let sig = p["records"][0]["sig"].as_str().unwrap().to_string();
+            let (ed, pq) = sig.split_once('.').unwrap();
+            p["records"][0]["sig"] = json!(format!("{}.{pq}", noncanonical(&json!(ed)).as_str().unwrap()));
+        }), inputs()),
+        ("schema", "spec 1.2: an unused shared batch that cannot be canonicalised (an integer beyond 2^53)", edit(&|p| {
+            p["batches"].as_array_mut().unwrap().push(json!({"batch": {"x": 9_007_199_254_740_993_u64}, "batch_sig": "x"}));
         }), inputs()),
         ("schema", "spec 1.2: a signafaide-pack/2 receipt that holds its batch signature itself", edit(&|p| {
             let sig = p["batches"][0]["batch_sig"].clone();

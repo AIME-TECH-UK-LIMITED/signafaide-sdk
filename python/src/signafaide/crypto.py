@@ -9,6 +9,7 @@ ML-DSA-65 half does not verify."""
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import re
 import secrets
@@ -82,9 +83,14 @@ def b64url(data: bytes) -> str:
 
 
 def b64url_decode(s: str) -> bytes:
+    """base64url without padding, canonical only: unused trailing bits must be zero, so each byte
+    string has exactly one spelling (as the Rust core reads it)."""
     if not isinstance(s, str) or not _B64URL.match(s) or len(s) % 4 == 1:
         raise ValueError("not base64url without padding")
-    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    out = base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    if b64url(out) != s:
+        raise ValueError("not base64url without padding")
+    return out
 
 
 def key_id(public_key: bytes) -> str:
@@ -102,6 +108,31 @@ def signed_message(domain: str, hash_hex: str) -> bytes:
 
 ML_DSA_65_PUBLIC_KEY_BYTES = 1952
 ML_DSA_65_SIGNATURE_BYTES = 3309
+
+
+class MlDsaUnavailable(RuntimeError):
+    """This build of the ``cryptography`` library has no ML-DSA-65, so a hybrid key (1.2) cannot be
+    made or used here. Raised where it matters (a new key, a hybrid key file, a pack with ML-DSA-65
+    keys), never turned into a classical key instead; classical keys keep working."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "this Python has a build of the cryptography library without ML-DSA-65 (one built against "
+            "OpenSSL older than 3.5, as some Linux distributions package it), so it cannot make or use a hybrid "
+            "(Ed25519 + ML-DSA-65) key or check a hybrid signature. Install the PyPI wheel, which includes "
+            "OpenSSL 3.5: pip install --upgrade --only-binary cryptography 'cryptography>=48'. "
+            "Keys made before signafaide 0.6.0 (Ed25519 only) keep working meanwhile"
+        )
+
+
+@functools.lru_cache(maxsize=None)
+def mldsa_available() -> bool:
+    """Whether this build of ``cryptography`` can do ML-DSA-65 (asked once per process)."""
+    try:
+        mldsa.MLDSA65PrivateKey.from_seed_bytes(bytes(32))
+        return True
+    except UnsupportedAlgorithm:
+        return False
 
 
 class SigningKey:
@@ -122,15 +153,16 @@ class SigningKey:
             try:
                 self._pq = mldsa.MLDSA65PrivateKey.from_seed_bytes(pq_seed)
             except UnsupportedAlgorithm:
-                raise RuntimeError(
-                    "this build of the cryptography library cannot do ML-DSA-65 (it needs cryptography 48 or later "
-                    "with OpenSSL 3.5 or later, as the PyPI wheels have): pip install -U cryptography"
-                ) from None
+                raise MlDsaUnavailable() from None
             self.pq_public_key = self._pq.public_key().public_bytes_raw()
 
     @classmethod
     def generate(cls, hybrid: bool = True) -> "SigningKey":
-        """A new key: hybrid (Ed25519 and ML-DSA-65) unless ``hybrid`` is False."""
+        """A new key: hybrid (Ed25519 and ML-DSA-65) unless ``hybrid`` is False. Without ML-DSA-65 in
+        this build of ``cryptography``, a hybrid key raises :class:`MlDsaUnavailable`: no classical
+        key is made in its place."""
+        if hybrid and not mldsa_available():
+            raise MlDsaUnavailable()
         sk = Ed25519PrivateKey.generate()
         seed = sk.private_bytes(
             serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()

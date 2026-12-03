@@ -19,6 +19,12 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
 }
 
+/// An optional field that, when present, must hold a value of its type (`null` is an error), so
+/// that presence can be judged: `"batches": []` is present, unlike a missing `batches`.
+fn some<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 /// Parse a JSON value into a strict protocol type.
 pub fn from_value<T: DeserializeOwned>(v: &Value) -> Result<T> {
     T::deserialize(v).map_err(|e| Error::new(e.to_string()))
@@ -720,20 +726,20 @@ pub struct Pack {
     pub service_keys: Vec<KeyEntry>,
     /// The ML-DSA-65 halves of the hybrid keys among `service_keys` (1.2, as a keys document's
     /// `pq_keys`, §5). Only in a `signafaide-pack/2`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub service_pq_keys: Vec<PqKey>,
+    #[serde(default, deserialize_with = "some", skip_serializing_if = "Option::is_none")]
+    pub service_pq_keys: Option<Vec<PqKey>>,
     pub agent_keys: Vec<AgentKey>,
     pub filter: PackFilter,
     /// The newest signed head of each exported agent at export time.
     pub heads: Vec<SignedHead>,
     /// 1.2: in a `signafaide-pack/2`, each batch its receipts name, `{batch, batch_sig}`, once; a
     /// receipt refers to it by its `batch_hash` (§7). Never in a `/1`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub batches: Vec<Value>,
+    #[serde(default, deserialize_with = "some", skip_serializing_if = "Option::is_none")]
+    pub batches: Option<Vec<Value>>,
     /// 1.2: in a `signafaide-pack/2`, each signed head its receipts name, `{head, head_sig}`,
     /// once; a receipt refers to it by `head_hash` (§7). Never in a `/1`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub receipt_heads: Vec<Value>,
+    #[serde(default, deserialize_with = "some", skip_serializing_if = "Option::is_none")]
+    pub receipt_heads: Option<Vec<Value>>,
     pub records: Vec<Value>,
     pub anchors: Vec<Value>,
     /// The signed rule set versions (§10) the records name or that were in force meanwhile (§7),
@@ -890,7 +896,9 @@ impl Pack {
                 if !ok {
                     bail!("a {name} entry is {{{item}, {sig}}}");
                 }
-                let h = hash_json(&e[item])?.to_string();
+                let h = hash_json(&e[item])
+                    .map_err(|e| Error::new(format!("a {name} entry cannot be read: {e}")))?
+                    .to_string();
                 if out.insert(h, e).is_some() {
                     bail!("{name} holds the same {item} twice");
                 }
@@ -898,8 +906,18 @@ impl Pack {
             Ok(out)
         }
         Ok((
-            index(&self.batches, "batches", "batch", "batch_sig")?,
-            index(&self.receipt_heads, "receipt_heads", "head", "head_sig")?,
+            index(
+                self.batches.as_deref().unwrap_or_default(),
+                "batches",
+                "batch",
+                "batch_sig",
+            )?,
+            index(
+                self.receipt_heads.as_deref().unwrap_or_default(),
+                "receipt_heads",
+                "head",
+                "head_sig",
+            )?,
         ))
     }
 
@@ -948,7 +966,7 @@ impl Pack {
     /// The pack's own service keys with their ML-DSA-65 halves attached.
     pub fn service_keys_with_pq(&self) -> Result<Vec<KeyEntry>> {
         let mut keys = self.service_keys.clone();
-        attach_pq_keys(&mut keys, &self.service_pq_keys)?;
+        attach_pq_keys(&mut keys, self.service_pq_keys.as_deref().unwrap_or_default())?;
         Ok(keys)
     }
 
@@ -969,11 +987,16 @@ impl Pack {
         for k in &self.agent_keys {
             k.validate()?;
         }
-        let hybrid = !self.service_pq_keys.is_empty() || self.agent_keys.iter().any(|k| k.pq_public_key.is_some());
+        // Judged by presence, as every reader does: an empty `service_pq_keys` is malformed in either
+        // format, and a `/1` pack has none of the 1.2 lists at all, not even empty (§7).
+        if self.service_pq_keys.as_ref().is_some_and(Vec::is_empty) {
+            bail!("service_pq_keys must be a list of entries when present");
+        }
+        let hybrid = self.service_pq_keys.is_some() || self.agent_keys.iter().any(|k| k.pq_public_key.is_some());
         if hybrid && self.format == PACK_FORMAT {
             bail!("a {PACK_FORMAT} pack holds no ML-DSA-65 keys ({PACK_FORMAT_2} does)");
         }
-        if self.format == PACK_FORMAT && (!self.batches.is_empty() || !self.receipt_heads.is_empty()) {
+        if self.format == PACK_FORMAT && (self.batches.is_some() || self.receipt_heads.is_some()) {
             bail!("a {PACK_FORMAT} pack has no batches or receipt_heads (its receipts hold them)");
         }
         self.shared()?;

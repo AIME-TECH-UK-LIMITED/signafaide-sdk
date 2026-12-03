@@ -15,8 +15,14 @@ Spec 1.2: post-quantum signatures beside Ed25519. Records and packs written by 0
 - Every verifier reports the signature kinds of a pack: `signatures: records: <h> hybrid (Ed25519 + ML-DSA-65), <c> classical only (Ed25519); export statement: ...`, and `signatures` in `--json`. A classical-only record still passes.
 - Libraries: the Rust core uses RustCrypto `ml-dsa` 0.1.2, Python `cryptography` 48 or later (now the minimum). TypeScript uses Node's own ML-DSA-65 (`node:crypto`, OpenSSL) on Node 24.7 and later, and `@noble/post-quantum` 0.7.1 elsewhere (older Node, browsers, edge runtimes); both give the same keys and verify each other's signatures.
 - The service's security event export to a SIEM stays Ed25519 only, so each event still fits Splunk's default 10,000-byte event.
+- A pack's `service_pq_keys` holds only the service keys that made an ML-DSA-65 signature in it, so a hybrid key published ahead of the witness's switch leaves its packs `signafaide-pack/1`.
+- Every reader judges a pack the same way: `batches`, `receipt_heads` or `service_pq_keys` in a `/1` pack, even empty, an empty `service_pq_keys` in a `/2` pack, and a shared entry that cannot be written in JCS make it malformed; a record signature that is not the §1 form fails check 1 in the Rust core too.
+- base64url is read canonical only in Python and TypeScript too (unused trailing bits zero), as the Rust core always did: a public key or signature has exactly one spelling.
+- Python: on a `cryptography` build without ML-DSA-65 (one built against OpenSSL older than 3.5), making or using a hybrid key, rotating a key, or verifying a pack with ML-DSA-65 keys stops with one clear error naming the cause and the fix (the PyPI wheel, `cryptography>=48`); no classical key is made instead, a rotation leaves the old key in place, and classical keys keep recording.
+- Rust: `ml-dsa` is built with `zeroize`, so the ML-DSA-65 seed and expanded key (and those of a clone) are wiped when dropped, as the Ed25519 key already was.
+- TypeScript: `keysDocument(keys, revoked)` writes a key set read by `serviceKeySet` back as a keys document (`pq_keys` beside `keys`).
 - The drand round's BLS signature is drand's own and stays as drand signs it; it is only verified.
-- `spec/vectors.json` has a `hybrid` section (keys from seeds, a signature per domain, the cases that must fail, a registration, manifests, a keys document, a `keys_hash`), 4 hybrid pack variants and 16 hybrid tampered packs (6 of them for the shared batch and head signatures).
+- `spec/vectors.json` has a `hybrid` section (keys from seeds, a signature per domain, the cases that must fail, a registration, manifests, a keys document, a `keys_hash`), 4 hybrid pack variants and 23 hybrid tampered packs (6 for the shared batch and head signatures, 7 for the readers' agreement on malformed packs and non-canonical base64url).
 
 ## v0.5.9 (2026-11-24)
 

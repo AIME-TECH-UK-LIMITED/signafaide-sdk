@@ -144,6 +144,9 @@ export function b64urlDecode(s: string): Uint8Array {
       out[o++] = (acc >> bits) & 255;
     }
   }
+  // Canonical only: unused trailing bits must be zero, so each byte string has exactly one
+  // spelling (as the Rust core reads it).
+  if (bits > 0 && (acc & ((1 << bits) - 1)) !== 0) throw new Error("not base64url without padding");
   return out;
 }
 

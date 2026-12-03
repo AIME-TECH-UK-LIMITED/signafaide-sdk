@@ -112,6 +112,7 @@ export {
   exportStatement,
   fullRecords,
   isLoopbackUrl,
+  keysDocument,
   loadDrandVerifier,
   recordsHash,
   resultLine,

@@ -164,13 +164,22 @@ const SHARED = [
 export function sharedEntries(pack: any): { why: string | null; batches: Map<string, any>; heads: Map<string, any> } {
   const out: Map<string, any>[] = [];
   for (const [name, item, sig] of SHARED) {
-    const entries = pack[name] ?? [];
+    const entries = name in pack ? pack[name] : [];
     if (!Array.isArray(entries)) return { why: `\`${name}\` must be a list`, batches: new Map(), heads: new Map() };
     const idx = new Map<string, any>();
     for (const e of entries) {
       if (!exactKeys(e, [item, sig]) || typeof e[sig] !== "string")
         return { why: `a ${name} entry is {${item}, ${sig}}`, batches: new Map(), heads: new Map() };
-      const h = hashJson(e[item]);
+      let h: string;
+      try {
+        h = hashJson(e[item]);
+      } catch (err) {
+        return {
+          why: `a ${name} entry cannot be read: ${(err as Error).message}`,
+          batches: new Map(),
+          heads: new Map(),
+        };
+      }
       if (idx.has(h)) return { why: `${name} holds the same ${item} twice`, batches: new Map(), heads: new Map() };
       idx.set(h, e);
     }
@@ -600,6 +609,23 @@ export type CrossCheckResult =
       };
     };
 
+/** A keys document (§5) from a key set as `serviceKeySet` reads it: each key's ML-DSA-65 half (1.2)
+ * moved from the entry to `pq_keys`, since a key entry never holds it, and the revoked ids as
+ * entries. `serviceKeySet` reads it back to the same keys and ids. */
+export function keysDocument(
+  keys: KeyDoc[],
+  revoked: string[] = [],
+): { keys: KeyDoc[]; revoked: { key_id: string }[]; pq_keys?: { key_id: string; pq_public_key: string }[] } {
+  const pqKeys = keys
+    .filter((k) => typeof k.pq_public_key === "string")
+    .map((k) => ({ key_id: k.key_id, pq_public_key: k.pq_public_key as string }));
+  return {
+    keys: keys.map(({ pq_public_key: _pq, ...k }) => k),
+    revoked: revoked.map((key_id) => ({ key_id })),
+    ...(pqKeys.length ? { pq_keys: pqKeys } : {}),
+  };
+}
+
 /** The published keys document (its text) against a release's pinned keys document (§5, §7). */
 export function crossCheckKeys(pinnedDoc: unknown, published: string): CrossCheckResult {
   let doc: any;
@@ -654,19 +680,7 @@ export function crossCheckKeys(pinnedDoc: unknown, published: string): CrossChec
   const newer = doc.keys
     .map((x: any) => str(x, "key_id"))
     .filter((id: string | null): id is string => id !== null && !pinnedSet.keys.some((p) => p.key_id === id));
-  const pqKeys = keys
-    .filter((k) => k.pq_public_key)
-    .map((k) => ({ key_id: k.key_id, pq_public_key: k.pq_public_key as string }));
-  return {
-    newer,
-    retired,
-    revoked,
-    document: {
-      keys: keys.map(({ pq_public_key: _pq, ...k }) => k),
-      revoked: applied.map((key_id) => ({ key_id })),
-      ...(pqKeys.length ? { pq_keys: pqKeys } : {}),
-    },
-  };
+  return { newer, retired, revoked, document: keysDocument(keys, applied) };
 }
 
 /** Service keys from `{"keys": [...]}` (the well-known document) or a bare list: the whole list. */

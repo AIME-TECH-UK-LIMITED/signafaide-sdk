@@ -1672,6 +1672,11 @@ fn earliest(a: Option<String>, b: Option<String>) -> Option<String> {
 /// A record must belong to the pack's project and env, and its receipt to the record's agent.
 fn consistent(r: &PackRecord, pack: &Pack) -> Result<()> {
     let (e, b, h) = (&r.envelope, &r.receipt.batch, &r.receipt.head);
+    if !sign::sig_shape_ok(&r.sig) {
+        return Err(Error::new(
+            "sig must be a base64url Ed25519 signature, or one and a base64url ML-DSA-65 signature joined by '.'",
+        ));
+    }
     if e.project != pack.project || e.env != pack.env {
         return Err(Error::new("envelope belongs to another project or env"));
     }
