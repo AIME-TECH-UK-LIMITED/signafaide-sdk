@@ -3,7 +3,7 @@ name = "signafaide-example-openai-agents"
 version = "1.0.0"
 description = "An OpenAI Agents SDK agent whose refund_order tool is protected by signafAIde."
 requires-python = ">=3.10"
-dependencies = ["signafaide>=0.5.9", "openai-agents>=0.26.2"]
+dependencies = ["signafaide>=0.6.0", "openai-agents>=0.26.2"]
 
 [tool.uv]
 package = false

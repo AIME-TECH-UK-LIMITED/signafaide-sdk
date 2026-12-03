@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: AIME-TECH-UK-LIMITED/signafaide-action@b4f8e2261e9123cc5eeadf1a9a248c6337e2604b # v0.5.6
+      - uses: AIME-TECH-UK-LIMITED/signafaide-action@2ea36556c1f7bc03c364178c900024d40cbacac1 # v0.6.0
 ```
 
 Pin the action by its full commit SHA, as above, not by a branch or tag.
@@ -29,7 +29,7 @@ Pin the action by its full commit SHA, as above, not by a branch or tag.
 On a pull request it runs
 
 ```
-npx signafaide@0.5.9 check --ci --diff <the pull request's base commit>
+npx signafaide@0.6.0 check --ci --diff <the pull request's base commit>
 ```
 
 and, when the repository has Python files, the same check with the Python package (`pipx run signafaide check --ci`). On a push it checks every tool. For each risky tool that is not protected it prints one line, adds an error note on that line of the pull request, and writes a table to the job summary:
@@ -64,7 +64,7 @@ The `allow` input does the same for one workflow, without a reason (`allow: run_
 
 | Input | Default | What it does |
 | --- | --- | --- |
-| `version` | `0.5.9` | The signafaide version to run (npm and PyPI). |
+| `version` | `0.6.0` | The signafaide version to run (npm and PyPI). |
 | `working-directory` | `.` | The folder to check, where `signafaide.checks.json` is. |
 | `base` | the pull request's base commit | Compare with this git base; empty checks every tool. |
 | `allow` | | Reviewed exceptions, tool names separated by commas or new lines. |
@@ -83,13 +83,13 @@ The `allow` input does the same for one workflow, without a reason (`allow: run_
 When a coding agent or an agent job runs in CI, the same action can record its tool calls and check them at the end of the job. Off by default.
 
 ```yaml
-      - uses: AIME-TECH-UK-LIMITED/signafaide-action@b4f8e2261e9123cc5eeadf1a9a248c6337e2604b # v0.5.6
+      - uses: AIME-TECH-UK-LIMITED/signafaide-action@2ea36556c1f7bc03c364178c900024d40cbacac1 # v0.6.0
         with:
           check: false
           record-runs: start
           api-key: ${{ secrets.SIGNAFAIDE_API_KEY }}
       - run: npm run agent   # your agent, recording with the signafaide SDK or through signafaide gateway
-      - uses: AIME-TECH-UK-LIMITED/signafaide-action@b4f8e2261e9123cc5eeadf1a9a248c6337e2604b # v0.5.6
+      - uses: AIME-TECH-UK-LIMITED/signafaide-action@2ea36556c1f7bc03c364178c900024d40cbacac1 # v0.6.0
         if: always()
         with:
           check: false

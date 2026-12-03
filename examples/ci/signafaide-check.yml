@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the pull request's base commit, for the changed tools only
-      - uses: AIME-TECH-UK-LIMITED/signafaide-action@b4f8e2261e9123cc5eeadf1a9a248c6337e2604b # v0.5.6
+      - uses: AIME-TECH-UK-LIMITED/signafaide-action@2ea36556c1f7bc03c364178c900024d40cbacac1 # v0.6.0
         # with:
         #   working-directory: agent        # where signafaide.checks.json is
         #   allow: run_migration            # reviewed exceptions; better in the checks file's ci.allow, with the reason
