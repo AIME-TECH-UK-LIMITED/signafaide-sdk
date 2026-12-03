@@ -18,6 +18,7 @@ import { fieldUses, findTools, toVersion2, writeChecksFile, type Prompter } from
 import { recordHash, type SignedRecord } from "./records.js";
 import type { Recorder } from "./runtime.js";
 import { VERSION } from "./version.js";
+import { REFUSED_PREFIX, RETRY_PREFIX, UNKNOWN_PREFIX } from "./calls.js";
 import { fieldWords, numberWords, ruleWords, stateWord } from "./words.js";
 
 type Json = Record<string, any>;
@@ -598,6 +599,20 @@ export async function runProve(rec: Recorder, o: ProveOptions): Promise<number> 
     );
   }
   if (calls.length > 10) out(`               (the last 10 of ${calls.length})`);
+  // Spec 1.2 §2.9: calls with no known outcome and retries, from their reserved notes.
+  const noted = (prefix: string) =>
+    recs.filter(
+      (r) =>
+        r.envelope.kind === "note" &&
+        r.envelope.name.startsWith(prefix) &&
+        (!tool || declaredName(String((r.content as { tool?: unknown } | undefined)?.tool ?? "")) === tool),
+    ).length;
+  const [unknown, retries, refused] = [noted(UNKNOWN_PREFIX), noted(RETRY_PREFIX), noted(REFUSED_PREFIX)];
+  if (unknown || retries || refused)
+    out(
+      `  Uncertain  ${plural(unknown, "call")} with an unknown outcome, ${plural(retries, "retry", "retries")} linked to an earlier call` +
+        (refused ? `, ${plural(refused, "retry", "retries")} refused` : ""),
+    );
   const rs = rec.checks.heldRules();
   if (rs) {
     const rules = rs.rules.filter((r: Json) =>

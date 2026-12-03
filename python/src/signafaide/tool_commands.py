@@ -681,6 +681,24 @@ def run_prove(
         )
     if len(calls) > 10:
         out(f"               (the last 10 of {len(calls)})")
+    # Spec 1.2 §2.9: calls with no known outcome and retries, from their reserved notes.
+    from .calls import REFUSED_PREFIX, RETRY_PREFIX, UNKNOWN_PREFIX
+
+    def noted(prefix: str) -> int:
+        return sum(
+            1
+            for r in recs
+            if r["envelope"]["kind"] == "note"
+            and r["envelope"]["name"].startswith(prefix)
+            and (not decl or declared_name(str((r.get("content") or {}).get("tool", ""))) == decl)
+        )
+
+    unknown, retries, refused = noted(UNKNOWN_PREFIX), noted(RETRY_PREFIX), noted(REFUSED_PREFIX)
+    if unknown or retries or refused:
+        out(
+            f"  Uncertain  {plural(unknown, 'call')} with an unknown outcome, {plural(retries, 'retry', 'retries')} linked to an earlier call"
+            + (f", {plural(refused, 'retry', 'retries')} refused" if refused else "")
+        )
     rs = rec.checks.held_rules()
     if rs:
         rules = [

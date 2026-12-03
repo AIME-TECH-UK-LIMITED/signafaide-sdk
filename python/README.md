@@ -216,6 +216,23 @@ Arguments are named by the signature, so a rule finds `amount` by its name; a da
 
 Older code wrote `@signafaide.record(strict=True)`: it still works, and asks the witness as `protect` does. The decision is shipped first, and the function runs only after the witness has returned its receipt and ruling. If the service can't be reached or refuses the record, or there is no API key (`no_key`), the call raises and the function does not run. Agent frameworks often turn a tool's error into a failed tool call and print nothing, so the first time a protected tool is refused in a process the SDK writes one warning line to stderr with the tool's name and the fix.
 
+## Calls with uncertain outcomes
+
+A payment or email tool can be called, time out, and leave you not knowing whether it acted. Give the tool `idempotency` and each call records its idempotency key and its state (spec §2.9):
+
+```python
+@signafaide.record(idempotency={"field": "/payment_id", "receipt": "/transaction_id"})
+def send_payment(payment_id: str, amount: int) -> dict: ...
+```
+
+- The key comes from the argument at `field`; with `idempotency=True` it is generated from the tool and its arguments.
+- The outcome says `confirmed` (the tool answered; `provider_ref` holds the provider's receipt from `receipt`), `unknown` (it raised: it may or may not have acted) or `not_run`.
+- A call with a key an earlier call used is a retry: it links to that call, and a signed note says so in the record, also for hash-only records.
+- The retry rule refuses a retry while the earlier call is still unknown (`refuse="unknown_or_confirmed"`: also once it was confirmed). It starts Calibrating: the call runs and one line says it would have been refused. `on=True` turns it on: the call does not run and raises `SignafaideBlocked`.
+- `signafaide status` shows, per tool, how many keys' newest calls are confirmed, unknown or forwarded; `signafaide prove` counts the unknown outcomes and retries it proves.
+
+The rule runs on this machine, over the calls this machine made: the witness does not see keys or states. `wrap_tools(..., idempotency={"send_payment": "/payment_id"})` does the same for framework tools.
+
 ## Hash-only
 
 By default the service receives only the envelope: the name, the time, the chain links and `content_hash`. The hash is `sha256(salt || JCS(content))` with a random 16-byte salt per record, kept next to the content in the local chain, so the service cannot confirm a guess of the content from the hash. When you store content with the service, the salt goes with it, so anyone holding the pack can check the content against the hash. Your inputs and outputs stay in `.signafaide/chain/<project>/<env>/<agent>.jsonl` (`.signafaide/chain/_pending/nokey/<agent>.jsonl` before the opt-in), which is your evidence store. To send the content too (encrypted at rest; live records need the Team plan):

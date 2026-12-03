@@ -136,6 +136,128 @@
       "valid": false
     }
   ],
+  "calls": {
+    "about": "Spec 1.2 §2.9: a call's idempotency key. key_from is argument when the value at field is a non-empty string or an integer, else generated: g: and the first 32 hex characters of sha256(JCS({tool, input})).",
+    "generated_keys": [
+      {
+        "field": "/payment_id",
+        "input": {
+          "amount": 10,
+          "payment_id": "pay-1"
+        },
+        "key": "pay-1",
+        "key_from": "argument",
+        "name": "a string argument",
+        "tool": "send_payment"
+      },
+      {
+        "field": "/booking",
+        "input": {
+          "booking": 42
+        },
+        "key": "42",
+        "key_from": "argument",
+        "name": "an integer argument",
+        "tool": "book_room"
+      },
+      {
+        "field": "/order/id",
+        "input": {
+          "order": {
+            "id": "o-7",
+            "items": 2
+          }
+        },
+        "key": "o-7",
+        "key_from": "argument",
+        "name": "a nested argument",
+        "tool": "ship_order"
+      },
+      {
+        "field": "/payment_id",
+        "input": {
+          "amount": 10
+        },
+        "key": "g:1366e2a4d3b097f9682e746b09eaeb63",
+        "key_from": "generated",
+        "name": "the argument is absent: generated",
+        "tool": "send_payment"
+      },
+      {
+        "field": "/payment_id",
+        "input": {
+          "payment_id": {
+            "v": 1
+          }
+        },
+        "key": "g:1795f51202b9f11888fe26752ea2b451",
+        "key_from": "generated",
+        "name": "the argument is an object: generated",
+        "tool": "send_payment"
+      },
+      {
+        "field": "/payment_id",
+        "input": {
+          "payment_id": 1.5
+        },
+        "key": "g:e8e94ff9464b1edfa0014546a54a4424",
+        "key_from": "generated",
+        "name": "the argument is a fraction: generated",
+        "tool": "send_payment"
+      },
+      {
+        "field": "/payment_id",
+        "input": {
+          "payment_id": ""
+        },
+        "key": "g:8598dfc4c771c065c43ba4372205cae1",
+        "key_from": "generated",
+        "name": "the argument is empty: generated",
+        "tool": "send_payment"
+      },
+      {
+        "field": null,
+        "input": {
+          "subject": "Invoice",
+          "to": "a@example.com"
+        },
+        "key": "g:b25a5550ce323c55ee006737d8f404fe",
+        "key_from": "generated",
+        "name": "no field: generated",
+        "tool": "send_email"
+      },
+      {
+        "field": null,
+        "input": {
+          "subject": "Invoice",
+          "to": "a@example.com"
+        },
+        "key": "g:b25a5550ce323c55ee006737d8f404fe",
+        "key_from": "generated",
+        "name": "no field, key order does not matter",
+        "tool": "send_email"
+      },
+      {
+        "field": null,
+        "input": {
+          "subject": "Facture été €",
+          "to": "b@example.com"
+        },
+        "key": "g:73b976866d6d469f680eba0b8ef4d3be",
+        "key_from": "generated",
+        "name": "no field, text beyond ASCII",
+        "tool": "send_email"
+      },
+      {
+        "field": null,
+        "input": null,
+        "key": "g:74befcd293e039f403fa3d7489f618bd",
+        "key_from": "generated",
+        "name": "no arguments",
+        "tool": "refresh_cache"
+      }
+    ]
+  },
   "check_ids": [
     "schema",
     "record_hash",
@@ -30182,6 +30304,7 @@
     "keys_hash": "193e3353c2bcb0bff0086febef4660ecfc715d3b75c041c0e616b807e2db1553"
   },
   "max_clock_skew_ms": 300000,
+  "max_record_age_ms": 604800000,
   "merkle": {
     "trees": [
       {

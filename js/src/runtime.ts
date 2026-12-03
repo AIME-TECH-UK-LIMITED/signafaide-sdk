@@ -49,6 +49,7 @@ import {
   type KeyScope,
 } from "./state.js";
 import { adapterField, clientHeader, detectAgent, telemetryEnabled } from "./telemetry.js";
+import { Calls } from "./calls.js";
 import { TOOLS, byCodePoint, declaredName, telemetry, telemetryLines, toolNoteName } from "./coverage.js";
 
 const BATCH_MAX = 1000; // §6: at most 1000 records per POST /v1/records
@@ -563,6 +564,11 @@ export class Recorder {
     const k = this.state.loadKey(agent, true, scope, firstTime);
     this.keys.set(id, [k, stamp()]);
     return k;
+  }
+
+  /** The newest call of each idempotency key, per agent (spec 1.2 §2.9, §8 `calls/`). */
+  get calls(): Calls {
+    return new Calls(this.state);
   }
 
   /** The record's time (§2.2): never earlier than the previous record's or the key's valid_from.

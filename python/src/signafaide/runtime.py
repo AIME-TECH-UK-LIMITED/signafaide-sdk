@@ -11,7 +11,7 @@ import re
 import shutil
 import sys
 import threading
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from datetime import datetime, timedelta, timezone
 
@@ -232,6 +232,13 @@ class Recorder:
             os.register_at_fork(after_in_child=self._after_fork)
 
     # --- configuration --------------------------------------------------------
+
+    @property
+    def calls(self) -> "Any":
+        """The newest call of each idempotency key, per agent (spec 1.2 §2.9, §8 ``calls/``)."""
+        from .calls import Calls
+
+        return Calls(self.state)
 
     def _setting(self, name: str) -> Optional[str]:
         return os.environ.get(name) or read_env_file(self.state.root / ".env").get(name) or None

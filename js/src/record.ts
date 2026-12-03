@@ -20,6 +20,20 @@ import { getRecorder, noWrites, recording, recordingDisabled, telemetryHooks, ty
 import { ADAPTERS } from "./telemetry.js";
 import { deliver, development, type CallNote, type NoteHandler } from "./notes.js";
 import { VERSION } from "./version.js";
+import {
+  REFUSED_PREFIX,
+  RETRY_PREFIX,
+  UNKNOWN_PREFIX,
+  decisionMeta,
+  idempotency as idempotencyConfig,
+  providerRef,
+  refusedMessage,
+  tellWouldRefuse,
+  type Begun,
+  type CallState,
+  type IdempotencyConfig,
+  type IdempotencyOption,
+} from "./calls.js";
 
 export interface RecordOptions {
   /** Action or tool name. Defaults to the function's name. */
@@ -38,6 +52,12 @@ export interface RecordOptions {
    * names are kept, in order, under `"_rest"`. Without it the input is the single argument, or the
    * argument list when there are several. */
   args?: readonly string[];
+  /** Spec 1.2: track each call's idempotency key and state (§2.9). A JSON Pointer string (the
+   * argument that holds the key, `"/paymentId"`), `true` (a key generated from the tool and its
+   * arguments), or `{ field, receipt, refuse, on }`: `receipt` is the pointer of the provider's
+   * receipt or transaction id in the result; `refuse` (`unknown` or `unknown_or_confirmed`) and
+   * `on` (default false: Calibrating) set the retry rule. */
+  idempotency?: IdempotencyOption;
   /** Called with each note of this tool's calls (spec 1.1: a possible hidden instruction in the
    * arguments or the result). The call runs and returns as without it; `onNote(handler)` gets the
    * notes of every tool, and `notes(result)` those of an object result. */
@@ -213,6 +233,7 @@ class Spec {
     readonly syncOnly = false,
   ) {
     if (!name) throw new TypeError('record(fn) needs a name: record(fn, { name: "approve_payout" })');
+    this.idem = idempotencyConfig(opts.idempotency);
     if (syncOnly) registerSyncTool(name);
     BY_WRAPPER.add(name);
     if (tool?.name) BY_WRAPPER.add(tool.name);
@@ -230,23 +251,110 @@ class Spec {
     }
   }
 
-  private decide(input: unknown, plan?: Plan | null): [Recorder, SignedRecord] {
+  /** Idempotency keys and call states (spec 1.2 §2.9), or null when the tool does not track them. */
+  private readonly idem: IdempotencyConfig | null;
+  /** Tracked calls between their decision and their outcome, by decision hash. */
+  private readonly begun = new Map<string, Begun>();
+
+  /** The call's key and the key's earlier call; with the rule On, a retry it refuses throws
+   * `SignafaideBlocked` here, before anything runs or is decided (a `signafaide.retry_refused`
+   * note records it). */
+  private track(input: unknown): Begun | null {
+    if (!this.idem) return null;
+    const rec = getRecorder();
+    const agent = this.opts.agent || rec.defaultAgent;
+    const b = rec.calls.begin(declaredName(this.name), agent, toJsonable(input) ?? null, this.idem);
+    if (b.wouldRefuse && this.idem.on && b.earlier) {
+      rec.write(
+        "note",
+        REFUSED_PREFIX + b.earlier.decision,
+        { tool: this.name, idempotency_key: b.key, earlier: b.earlier.decision, earlier_state: b.earlier.state },
+        { agent: this.opts.agent, storeContent: this.opts.storeContent },
+      );
+      throw new SignafaideBlocked(refusedMessage(this.name, b), "blocked", { tool: this.name, ruledBy: "client", check: "retry" });
+    }
+    return b;
+  }
+
+  private tracked(rec: Recorder, d: SignedRecord, b: Begun): void {
+    const h = recordHash(d);
+    rec.calls.written(b, h, d.envelope.time);
+    this.begun.set(h, b);
+    if (b.earlier) {
+      try {
+        rec.write(
+          "note",
+          `${RETRY_PREFIX}${b.earlier.decision.slice(0, 32)}/${h.slice(0, 32)}`,
+          { tool: this.name, retry_of: b.earlier.decision, decision: h },
+          { agent: d.envelope.agent, storeContent: this.opts.storeContent },
+        );
+      } catch (e) {
+        console.error(`signafaide: could not write the retry note of ${this.name}: ${(e as Error).message}`);
+      }
+    }
+    if (b.wouldRefuse) tellWouldRefuse(this.name, b);
+  }
+
+  /** Add `meta.call` to an outcome's content: its state, and the provider's reference. */
+  private callState(d: SignedRecord, content: Record<string, unknown>, ran: boolean): [Begun, CallState] | null {
+    const h = recordHash(d);
+    const b = this.begun.get(h);
+    if (!b) return null;
+    this.begun.delete(h);
+    const err = content.error as { type?: unknown } | undefined;
+    const state: CallState = !ran ? "not_run" : err && typeof err === "object" && err.type !== "Withheld" ? "unknown" : "confirmed";
+    const m: Record<string, unknown> = { state };
+    const ref = state === "confirmed" ? providerRef(content.output, b.cfg) : null;
+    if (ref !== null) m.provider_ref = ref;
+    const meta = content.meta && typeof content.meta === "object" ? (content.meta as Record<string, unknown>) : {};
+    content.meta = { ...meta, call: m };
+    return [b, state];
+  }
+
+  private callEnded(rec: Recorder, d: SignedRecord, done: [Begun, CallState] | null): void {
+    if (!done) return;
+    const [b, state] = done;
+    rec.calls.ended(b, state);
+    if (state === "unknown") {
+      try {
+        rec.write(
+          "note",
+          UNKNOWN_PREFIX + recordHash(d),
+          { tool: this.name, decision: recordHash(d) },
+          { agent: d.envelope.agent, storeContent: this.opts.storeContent },
+        );
+      } catch (e) {
+        console.error(`signafaide: could not write the unknown-outcome note of ${this.name}: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  /** A tracked call that ended before it ran without an outcome (a strict call refused). */
+  private notRun(rec: Recorder, d: SignedRecord): void {
+    const h = recordHash(d);
+    const b = this.begun.get(h);
+    if (!b) return;
+    this.begun.delete(h);
+    rec.calls.ended(b, "not_run");
+  }
+
+  private decide(input: unknown, plan?: Plan | null, b?: Begun | null): [Recorder, SignedRecord] {
     const rec = getRecorder();
     declareBeforeCall(rec, this.opts.agent);
     const meta: Record<string, unknown> = { sdk: `signafaide-js/${VERSION}`, ...(this.opts.meta ?? {}) };
+    if (b) meta.call = decisionMeta(b);
     // Where a strict call's protection comes from (§8, SDK 0.5.2): code, checks file, console.
     if (plan?.strict && plan.protectedBy.length) meta.protected_by = plan.protectedBy;
     else if (!plan && this.opts.strict) meta.protected_by = ["code"];
     const content = { input: toJsonable(input) ?? null, meta: toJsonable(meta) } as Record<string, unknown>;
     const extra = plan ? { checks: plan.checks, disclosed: plan.disclosed, disclosedSalt: plan.disclosedSalt } : {};
-    return [
-      rec,
-      rec.write("decision", this.name, content, {
-        agent: this.opts.agent,
-        storeContent: this.opts.storeContent,
-        ...extra,
-      }),
-    ];
+    const d = rec.write("decision", this.name, content, {
+      agent: this.opts.agent,
+      storeContent: this.opts.storeContent,
+      ...extra,
+    });
+    if (b) this.tracked(rec, d, b);
+    return [rec, d];
   }
 
   /** The tool-call checks of this call (§8 steps 1 and 2) when a checks file is in place, else
@@ -281,6 +389,7 @@ class Spec {
     content: Record<string, unknown>,
     checks: Record<string, unknown>,
   ): void {
+    const done = this.callState(d, content, checks.ran !== false);
     try {
       rec.write("outcome", this.name, content, {
         agent: d.envelope.agent,
@@ -291,6 +400,7 @@ class Spec {
     } catch (e) {
       console.error(`signafaide: could not write the outcome of ${this.name}: ${(e as Error).message}`);
     }
+    this.callEnded(rec, d, done);
   }
 
   /** The outcome of a call that did not run (§8 steps 3 and 4), and the error to throw. */
@@ -385,6 +495,7 @@ class Spec {
   }
 
   private outcome(rec: Recorder, d: SignedRecord, content: Record<string, unknown>): void {
+    const done = this.callState(d, content, true);
     try {
       rec.write("outcome", this.name, content, {
         agent: d.envelope.agent,
@@ -395,6 +506,7 @@ class Spec {
       // the action already happened: report, never mask its result
       console.error(`signafaide: could not write the outcome of ${this.name}: ${(e as Error).message}`);
     }
+    this.callEnded(rec, d, done);
   }
 
   private async strictCheck(rec: Recorder, d: SignedRecord): Promise<void> {
@@ -402,6 +514,7 @@ class Spec {
     try {
       await rec.ensureReceipt(d);
     } catch (e) {
+      this.notRun(rec, d);
       const err = e instanceof SignafaideError ? e : new SignafaideError((e as Error).message);
       // Agent frameworks often swallow a tool's error (the model just sees a failed tool): say
       // once, on stderr, that a strict tool did not run and how to fix it.
@@ -436,6 +549,14 @@ class Spec {
         ? telemetryHooks.adopt(this.name, callId)
         : null;
     if (held) return this.opts.strict ? this.strictCheck(held[0], held[1]).then(fn) : fn();
+    let b: Begun | null;
+    try {
+      b = this.track(input);
+    } catch (e) {
+      // A retry the On retry rule refuses (§2.9): an async tool's callers get a rejection.
+      if (this.opts.strict || !this.syncOnly) return Promise.reject(e);
+      throw e;
+    }
     let plan: Plan | null;
     try {
       plan = this.plan(input, callId);
@@ -444,7 +565,7 @@ class Spec {
       if (this.opts.strict) return Promise.reject(e);
       throw e;
     }
-    const [rec, d] = this.decide(input, plan);
+    const [rec, d] = this.decide(input, plan, b);
     const claim = telemetryHooks.claim?.(this.name, callId, this.tool?.name);
     const ended = () => {
       if (claim !== undefined) telemetryHooks.done?.(claim);
@@ -596,6 +717,8 @@ export interface WrapOptions {
   declareTools?: boolean;
   /** Called with each note of the wrapped tools' calls (see `RecordOptions.onNote`). */
   onNote?: NoteHandler;
+  /** Spec 1.2: per tool name, how its calls' idempotency keys and states are tracked (see `RecordOptions.idempotency`). */
+  idempotency?: Record<string, IdempotencyOption>;
 }
 
 /**
@@ -605,11 +728,16 @@ export interface WrapOptions {
  * declared as the agent's recorded tools (see `declareTools`) unless `declareTools: false`.
  */
 export function wrapTools<T>(tools: T, opts: WrapOptions = {}): T {
-  if (Array.isArray(tools)) return tools.map((t) => wrapTool(t, opts)) as T;
+  const { idempotency: per = {}, ...rest } = opts;
+  const one = (t: any, name?: string) => {
+    const n = name ?? (typeof t?.name === "string" ? t.name : undefined);
+    return wrapTool(t, { ...rest, ...(name ? { name } : {}), idempotency: n ? per[n] : undefined });
+  };
+  if (Array.isArray(tools)) return tools.map((t) => one(t)) as T;
   if (tools && typeof tools === "object" && !isTool(tools)) {
-    return Object.fromEntries(Object.entries(tools).map(([k, t]) => [k, wrapTool(t, { ...opts, name: k })])) as T;
+    return Object.fromEntries(Object.entries(tools).map(([k, t]) => [k, one(t, k)])) as T;
   }
-  return wrapTool(tools, opts);
+  return one(tools);
 }
 
 const isTool = (t: any): boolean =>
@@ -620,7 +748,10 @@ const isLangChainTool = (t: any): boolean =>
   Array.isArray(t?.lc_namespace) && typeof t._call === "function" && typeof t.invoke === "function";
 
 /** Record one tool. See `wrapTools`. */
-export function wrapTool<T>(tool: T, opts: WrapOptions & { name?: string } = {}): T {
+export function wrapTool<T>(
+  tool: T,
+  opts: Omit<WrapOptions, "idempotency"> & { name?: string; idempotency?: IdempotencyOption } = {},
+): T {
   const t = tool as any;
   const { declareTools: declare = true, ...ropts } = opts;
   const spec = (name: string, info?: ToolInfo) => new Spec(ropts.name ?? name, ropts, declare, info);

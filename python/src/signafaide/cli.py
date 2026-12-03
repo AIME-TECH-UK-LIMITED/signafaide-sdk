@@ -178,6 +178,25 @@ def _init_checks(rec: runtime.Recorder) -> None:
     print(how)
 
 
+def calls_lines(rec: Any) -> List[str]:
+    """Spec 1.2 §2.9: per agent and tool with idempotency keys, the state of each key's newest
+    call, and what an uncertain one means."""
+    from .calls import STATES
+
+    out: List[str] = []
+    for agent in rec.calls.agents():
+        for tool, n in sorted(rec.calls.summary(agent).items()):
+            counts = ", ".join(f"{n[st]} {st}" for st in STATES if n.get(st))
+            out.append(f"calls: {agent} {tool}: {counts} (the newest call of each idempotency key)")
+            open_ = n.get("unknown", 0) + n.get("forwarded", 0)
+            if open_:
+                out.append(
+                    f"note: {agent} {tool}: {plural(open_, 'call')} with no known outcome (unknown, or forwarded and not answered yet): "
+                    "a retry with the same idempotency key could repeat the action, so check with the provider first"
+                )
+    return out
+
+
 @command(
     "status",
     "one line per tool (recorded, protected, proof), then key and env, agents, last receipt, outbox size, quota; BLOCKED chains (exit 1 when any)",
@@ -254,6 +273,8 @@ def cmd_status(a: argparse.Namespace) -> int:
     for c in s["chains"]:
         for line in c["telemetry"]:
             print(f"note: {line}")
+    for line in calls_lines(rec):
+        print(line)
     if any(c["agent"] == rec.default_agent for c in s["chains"]):
         print(
             f'note: agent "{rec.default_agent}" is named after the project folder; give agents explicit names in production '

@@ -22,6 +22,7 @@ import { flagPrompter, runProtect, runRulesPublish, terminalPrompter, type Promp
 import { loadSession, login, logout, personWitness } from "./session.js";
 import { auditorCommands, keyMismatch, runCheck, runProve, runPull, startFresh, statusTable } from "./tool-commands.js";
 import { VERSION } from "./version.js";
+import { callsLines, idempotency as idempotencyConfig, type Idempotency, type IdempotencyOption } from "./calls.js";
 
 export interface Command {
   help: string;
@@ -138,6 +139,7 @@ export async function statusLines(rec: Recorder): Promise<string[]> {
       );
   }
   for (const c of s.chains) for (const line of c.telemetry) lines.push(`note: ${line}`);
+  lines.push(...callsLines(rec.calls));
   if (s.chains.some((c) => c.agent === rec.defaultAgent)) {
     lines.push(
       `note: agent "${rec.defaultAgent}" is named after the project folder; give agents explicit names in production (record(fn, { agent: "claims-bot" }))`,
@@ -878,12 +880,14 @@ export const COMMANDS: Record<string, Command> = {
       "run an MCP server behind a recording proxy: every tool call that passes through it is recorded (a decision before the call is forwarded, an outcome when the answer arrives), " +
       "and the server's tools are declared as the agent's recorded tools",
     usage:
-      "gateway [--agent X] [--name-prefix P] [--strict | --strict-tools a,b] [--store-content] -- <command> [args...]\n" +
+      "gateway [--agent X] [--name-prefix P] [--strict | --strict-tools a,b] [--store-content] [--idempotency tool=/pointer[,receipt=/pointer][,refuse=unknown_or_confirmed][,on]] -- <command> [args...]\n" +
       '  In the agent\'s MCP configuration, start the gateway in place of the server: {"command": "npx", "args": ["-y", "signafaide", "gateway", "--agent", "support-bot", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/data"]}\n' +
       "  --agent: the agent's chain name (default: the project folder's name)\n" +
       "  --name-prefix: put before each recorded tool name, for an agent with several servers (--name-prefix github.)\n" +
       "  --strict: protect every tool (forward a call only once the witness has co-signed its decision); --strict-tools a,b: protect only those tools\n" +
       "  --store-content: send inputs and outputs to the witness too (default: hash-only)\n" +
+      "  --idempotency tool=/pointer (repeat per tool; tool=generate for a key made from the arguments): record each call's idempotency key and state (confirmed, unknown, not run) and link retries; " +
+      "receipt=/pointer reads the provider's receipt from the result; the retry rule refuses a retry of a call whose outcome is unknown (refuse=unknown_or_confirmed: also confirmed) once `on` is given, and is Calibrating (only says so) until then\n" +
       "  A remote (HTTP) server: put a stdio bridge after the --, for example `signafaide gateway -- npx -y mcp-remote https://mcp.example.com/mcp`\n" +
       "  A call that cannot be recorded is not forwarded. The gateway records every call that goes through it; a call the application makes around it is still not recorded, " +
       "so the deployment has to make the gateway the only route to those tools.\n" +
@@ -894,10 +898,18 @@ export const COMMANDS: Record<string, Command> = {
       strict: { type: "boolean" },
       "strict-tools": { type: "string" },
       "store-content": { type: "boolean" },
+      idempotency: { type: "string", multiple: true },
     },
     async run(v, pos) {
       if (!pos.length) {
         err(`usage: signafaide ${(COMMANDS.gateway.usage ?? "").split("\n")[0]}`);
+        return 2;
+      }
+      let idempotency: Record<string, IdempotencyOption> | undefined;
+      try {
+        idempotency = gatewayIdempotency(v.idempotency ?? []);
+      } catch (e) {
+        err(`signafaide gateway: ${(e as Error).message}`);
         return 2;
       }
       const r = await runGateway({
@@ -914,6 +926,7 @@ export const COMMANDS: Record<string, Command> = {
                 .filter(Boolean)
             : undefined,
         storeContent: v["store-content"] ? true : undefined,
+        idempotency,
       });
       // The server was ended by a signal: end the same way, so the client sees what happened.
       if (r.signal) {
@@ -1128,4 +1141,29 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
     throw e;
   }
+}
+
+/** `--idempotency tool=/pointer[,receipt=/pointer][,refuse=...][,on]` (each tool once; `tool=generate`
+ * for a key generated from the arguments) as the gateway's per-tool option (spec 1.2 §2.9). */
+export function gatewayIdempotency(flags: readonly string[]): Record<string, IdempotencyOption> | undefined {
+  if (!flags.length) return undefined;
+  const out: Record<string, IdempotencyOption> = {};
+  for (const f of flags) {
+    const [head, ...rest] = f.split(",");
+    const eq = head.indexOf("=");
+    const tool = eq < 0 ? head : head.slice(0, eq);
+    const where = eq < 0 ? "generate" : head.slice(eq + 1);
+    if (!tool || tool in out) throw new Error(`--idempotency ${f}: name each tool once, as tool=/pointer or tool=generate`);
+    const o: Idempotency = { field: where === "generate" ? null : where };
+    for (const part of rest) {
+      const [k, val] = part.split("=");
+      if (k === "on" && val === undefined) o.on = true;
+      else if (k === "receipt" && val) o.receipt = val;
+      else if (k === "refuse" && (val === "unknown" || val === "unknown_or_confirmed")) o.refuse = val;
+      else throw new Error(`--idempotency ${f}: ${part} is not receipt=/pointer, refuse=unknown|unknown_or_confirmed or on`);
+    }
+    idempotencyConfig(o); // the same checks as in code: an error names what is wrong
+    out[tool] = o;
+  }
+  return out;
 }
