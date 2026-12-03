@@ -329,6 +329,18 @@ describe("protected in code, no checks file (6, 7)", () => {
     expect(out).toContain("Before     none: send_email was protected before its first call");
   });
 
+  it("prove counts only calls of a protected tool before its first protected call, as the auditor view does", async () => {
+    await ctx.rec.createSandbox();
+    const lookup = record((input: { invoice: string }) => input.invoice, { name: "lookup_invoice", agent: "support-bot" });
+    const send = protect(async (input: { to: string; body: string }) => input.to, { name: "send_email", agent: "support-bot" });
+    lookup({ invoice: "INV-1" });
+    await send({ to: "ops@example.com", body: "Your parcel arrives tomorrow." });
+    await ctx.rec.flush();
+    const [, out] = await cli("prove", "--agent", "support-bot", "--files");
+    expect(out).not.toContain("recorded before it was protected");
+    expect(out).toContain("Before     none: send_email was protected before its first call");
+  });
+
   it("record()-only tools keep today's behaviour, and SIGNAFAIDE_CHECKS=0 still turns checks off", async () => {
     await ctx.rec.createSandbox();
     const note = record(async (text: string) => text, { name: "note_it", agent: "support-bot" });
