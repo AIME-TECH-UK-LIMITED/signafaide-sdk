@@ -740,6 +740,7 @@ def run_prove(
             "  Rules      none held from signafAIde"
             + ("; the rules on this machine are in the checks file" if (_file(rec) or {}).get("rules") else "")
         )
+
     # Calls of each protected tool made before its first protected call, as the auditor view counts
     # them: a call of a tool that is never protected is not "before protection".
     def strict(d: dict) -> bool:

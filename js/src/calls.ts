@@ -20,7 +20,10 @@ import { atomicWrite, type State } from "./state.js";
 
 export const STATES = ["forwarded", "confirmed", "unknown", "not_run"] as const;
 export type CallState = (typeof STATES)[number];
-export const REFUSE = { unknown: ["forwarded", "unknown"], unknown_or_confirmed: ["forwarded", "unknown", "confirmed"] } as const;
+export const REFUSE = {
+  unknown: ["forwarded", "unknown"],
+  unknown_or_confirmed: ["forwarded", "unknown", "confirmed"],
+} as const;
 export const RETRY_PREFIX = "signafaide.retry/";
 export const UNKNOWN_PREFIX = "signafaide.call_unknown/";
 export const REFUSED_PREFIX = "signafaide.retry_refused/";
@@ -53,11 +56,17 @@ export function idempotency(v: IdempotencyOption | undefined | null | false): Id
   if (typeof o !== "object") throw new TypeError("idempotency must be true, a JSON Pointer string or an object");
   const unknown = Object.keys(o).filter((k) => !["field", "receipt", "refuse", "on"].includes(k));
   if (unknown.length) throw new TypeError(`idempotency has unknown keys: ${unknown.sort().join(", ")}`);
-  for (const [name, p] of [["field", o.field], ["receipt", o.receipt]] as const)
+  for (const [name, p] of [
+    ["field", o.field],
+    ["receipt", o.receipt],
+  ] as const)
     if (p !== undefined && p !== null && !pointerOk(p))
       throw new TypeError(`idempotency ${name} must be a JSON Pointer such as /paymentId, not ${JSON.stringify(p)}`);
   const refuse = o.refuse ?? "unknown";
-  if (!(refuse in REFUSE)) throw new TypeError(`idempotency refuse must be one of ${Object.keys(REFUSE).join(", ")}, not ${JSON.stringify(refuse)}`);
+  if (!(refuse in REFUSE))
+    throw new TypeError(
+      `idempotency refuse must be one of ${Object.keys(REFUSE).join(", ")}, not ${JSON.stringify(refuse)}`,
+    );
   if (o.on !== undefined && typeof o.on !== "boolean") throw new TypeError("idempotency on must be true or false");
   return { field: o.field ?? null, receipt: o.receipt ?? null, refuse, on: o.on ?? false };
 }
@@ -134,7 +143,8 @@ export class Calls {
   private write(agent: string, doc: Record<string, Entry>): void {
     const keys = Object.keys(doc);
     if (keys.length > KEEP)
-      for (const k of keys.sort((a, b) => (doc[a].time < doc[b].time ? -1 : 1)).slice(0, keys.length - KEEP)) delete doc[k];
+      for (const k of keys.sort((a, b) => (doc[a].time < doc[b].time ? -1 : 1)).slice(0, keys.length - KEEP))
+        delete doc[k];
     fs.mkdirSync(path.dirname(this.file(agent)), { recursive: true });
     atomicWrite(this.file(agent), canonicalize(doc));
   }
@@ -146,7 +156,8 @@ export class Calls {
     const [key, keyFrom] = callKey(tool, input, cfg.field);
     const slot = sha256(canonicalize([tool, key]));
     const earlier = this.locked(agent, () => this.read(agent)[slot] ?? null);
-    const wouldRefuse = earlier && (REFUSE[cfg.refuse] as readonly string[]).includes(earlier.state) ? earlier.state : null;
+    const wouldRefuse =
+      earlier && (REFUSE[cfg.refuse] as readonly string[]).includes(earlier.state) ? earlier.state : null;
     return { cfg, tool, agent, key, keyFrom, slot, earlier, wouldRefuse };
   }
 
@@ -155,7 +166,13 @@ export class Calls {
     b.decision = decision;
     this.locked(b.agent, () => {
       const doc = this.read(b.agent);
-      doc[b.slot] = { decision, state: "forwarded", time, tool: b.tool, attempt: b.earlier ? (b.earlier.attempt ?? 1) + 1 : 1 };
+      doc[b.slot] = {
+        decision,
+        state: "forwarded",
+        time,
+        tool: b.tool,
+        attempt: b.earlier ? (b.earlier.attempt ?? 1) + 1 : 1,
+      };
       this.write(b.agent, doc);
     });
   }
@@ -217,7 +234,9 @@ export function callsLines(calls: Calls): string[] {
   const out: string[] = [];
   for (const agent of calls.agents()) {
     for (const [tool, n] of Object.entries(calls.summary(agent)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      const counts = STATES.filter((s) => n[s]).map((s) => `${n[s]} ${s}`).join(", ");
+      const counts = STATES.filter((s) => n[s])
+        .map((s) => `${n[s]} ${s}`)
+        .join(", ");
       out.push(`calls: ${agent} ${tool}: ${counts} (the newest call of each idempotency key)`);
       const open = (n.unknown ?? 0) + (n.forwarded ?? 0);
       if (open)

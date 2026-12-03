@@ -271,7 +271,11 @@ class Spec {
         { tool: this.name, idempotency_key: b.key, earlier: b.earlier.decision, earlier_state: b.earlier.state },
         { agent: this.opts.agent, storeContent: this.opts.storeContent },
       );
-      throw new SignafaideBlocked(refusedMessage(this.name, b), "blocked", { tool: this.name, ruledBy: "client", check: "retry" });
+      throw new SignafaideBlocked(refusedMessage(this.name, b), "blocked", {
+        tool: this.name,
+        ruledBy: "client",
+        check: "retry",
+      });
     }
     return b;
   }
@@ -302,7 +306,11 @@ class Spec {
     if (!b) return null;
     this.begun.delete(h);
     const err = content.error as { type?: unknown } | undefined;
-    const state: CallState = !ran ? "not_run" : err && typeof err === "object" && err.type !== "Withheld" ? "unknown" : "confirmed";
+    const state: CallState = !ran
+      ? "not_run"
+      : err && typeof err === "object" && err.type !== "Withheld"
+        ? "unknown"
+        : "confirmed";
     const m: Record<string, unknown> = { state };
     const ref = state === "confirmed" ? providerRef(content.output, b.cfg) : null;
     if (ref !== null) m.provider_ref = ref;

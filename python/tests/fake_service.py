@@ -467,7 +467,12 @@ class FakeService:
                     "too_old",
                     f"agent '{env['agent']}' seq {env['seq']} has time {env['time']}, more than 7 days before the service "
                     f"received it ({_rfc3339(server)}); the service never takes a record that old.",
-                    record={"agent": env["agent"], "seq": env["seq"], "time": env["time"], "server_time": _rfc3339(server)},
+                    record={
+                        "agent": env["agent"],
+                        "seq": env["seq"],
+                        "time": env["time"],
+                        "server_time": _rfc3339(server),
+                    },
                 )
             if parse_time(env["time"]).timestamp() > server + 300:
                 return err(

@@ -58,7 +58,11 @@ describe("idempotency keys and call states (spec 1.2 §2.9)", () => {
     );
     await expect(sendPayment({ paymentId: "pay-2" })).rejects.toThrow("timed out");
     const first = recordHash(all()[0]);
-    expect(all().map((r) => r.envelope.name)).toEqual(["send_payment", "send_payment", `signafaide.call_unknown/${first}`]);
+    expect(all().map((r) => r.envelope.name)).toEqual([
+      "send_payment",
+      "send_payment",
+      `signafaide.call_unknown/${first}`,
+    ]);
     expect(meta(all()[1])).toEqual({ state: "unknown" });
     fail = false;
     const said: string[] = [];
@@ -109,7 +113,10 @@ describe("idempotency keys and call states (spec 1.2 §2.9)", () => {
   });
 
   it("refuse unknown_or_confirmed refuses a confirmed key; the default lets it be reused", async () => {
-    const charge = record((_a: { id: string }) => "ok", { name: "charge", idempotency: { field: "/id", refuse: "unknown_or_confirmed", on: true } });
+    const charge = record((_a: { id: string }) => "ok", {
+      name: "charge",
+      idempotency: { field: "/id", refuse: "unknown_or_confirmed", on: true },
+    });
     const refund = record((_a: { id: string }) => "ok", { name: "refund", idempotency: "/id" });
     charge({ id: "c-1" });
     expect(() => charge({ id: "c-1" })).toThrow(/already ran and was confirmed/);
@@ -134,9 +141,14 @@ describe("idempotency keys and call states (spec 1.2 §2.9)", () => {
   });
 
   it("a call that never ran gives the key back", async () => {
-    const pay = protect(async (_a: { paymentId: string }) => "paid", { name: "pay", idempotency: { field: "/paymentId", on: true } });
+    const pay = protect(async (_a: { paymentId: string }) => "paid", {
+      name: "pay",
+      idempotency: { field: "/paymentId", on: true },
+    });
     await expect(pay({ paymentId: "pay-5" })).rejects.toBeInstanceOf(SignafaideBlocked);
-    const o = all().filter((r) => r.envelope.kind === "outcome").at(-1)!;
+    const o = all()
+      .filter((r) => r.envelope.kind === "outcome")
+      .at(-1)!;
     expect(meta(o)).toEqual({ state: "not_run" });
     expect(getRecorder().calls.summary("claims-project")).toEqual({});
     const e = await pay({ paymentId: "pay-5" }).catch((x) => x);
@@ -154,12 +166,16 @@ describe("idempotency keys and call states (spec 1.2 §2.9)", () => {
     const status = await cli("status");
     expect(status).toContain("calls: claims-project send_payment: 1 unknown (the newest call of each idempotency key)");
     expect(status).toContain("a retry with the same idempotency key could repeat the action");
-    expect(await cli("prove")).toContain("Uncertain  2 calls with an unknown outcome, 1 retry linked to an earlier call");
+    expect(await cli("prove")).toContain(
+      "Uncertain  2 calls with an unknown outcome, 1 retry linked to an earlier call",
+    );
   });
 
   it("refuses a bad configuration", () => {
     expect(() => record(() => 1, { name: "t", idempotency: "paymentId" })).toThrow(/JSON Pointer/);
-    expect(() => record(() => 1, { name: "t", idempotency: { field: "/id", refuse: "always" as any } })).toThrow(/refuse/);
+    expect(() => record(() => 1, { name: "t", idempotency: { field: "/id", refuse: "always" as any } })).toThrow(
+      /refuse/,
+    );
     expect(() => record(() => 1, { name: "t", idempotency: { key: "/id" } as any })).toThrow(/unknown keys/);
   });
 });

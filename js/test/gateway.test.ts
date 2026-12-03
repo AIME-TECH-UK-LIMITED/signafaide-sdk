@@ -1222,7 +1222,12 @@ describe("idempotency keys and call states through the gateway (spec 1.2 §2.9)"
     const rs = ctx.rec.state.readAll(ctx.rec.state.chains().find((c) => c.endsWith(`/${AGENT}`))!);
     const byName = (n: string) => rs.filter((r) => r.envelope.name === n);
     const [rd, ro] = byName("rot13");
-    expect((rd.content as any).meta.call).toEqual({ idempotency_key: "k-1", key_from: "argument", field: "/id", attempt: 1 });
+    expect((rd.content as any).meta.call).toEqual({
+      idempotency_key: "k-1",
+      key_from: "argument",
+      field: "/id",
+      attempt: 1,
+    });
     expect((ro.content as any).meta.call).toEqual({ state: "confirmed" });
     const [hd, ho] = byName("hang");
     expect((ho.content as any).meta.call).toEqual({ state: "unknown" });

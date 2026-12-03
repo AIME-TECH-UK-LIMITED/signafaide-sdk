@@ -484,7 +484,11 @@ def test_too_old_while_this_clock_disagrees_blocks_without_retrying(recorder, se
     signafaide.note("a", {})
     service.clock_ahead_s = 8 * 86_400  # the witness's clock is 8 days ahead of this machine's
     (e,) = recorder.flush()["errors"].values()
-    assert e.code == "too_old" and "one of the two clocks" in str(e) and "signafaide repair --agent claims-project" in str(e)
+    assert (
+        e.code == "too_old"
+        and "one of the two clocks" in str(e)
+        and "signafaide repair --agent claims-project" in str(e)
+    )
     assert recorder.state.held_segments() == []
     calls = record_calls(service)
     recorder.flush(background=True)  # the background sender: the chain stays blocked, nothing is sent

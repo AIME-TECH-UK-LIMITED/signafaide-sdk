@@ -1456,10 +1456,14 @@ class Recorder:
                 out.append({"chain": b["chain"], "blocked": b})
                 continue
             # Too old for the witness (§9 MAX_RECORD_AGE) is no key problem: the key stays.
-            out.append(self._hold(b["chain"], b["seq"], b["code"], b["reason"], rotate=b["code"] != "too_old", blocked=b))
+            out.append(
+                self._hold(b["chain"], b["seq"], b["code"], b["reason"], rotate=b["code"] != "too_old", blocked=b)
+            )
         return out
 
-    def _hold(self, chain: str, seq: int, code: str, reason: str, *, rotate: bool, blocked: Optional[dict] = None) -> dict:
+    def _hold(
+        self, chain: str, seq: int, code: str, reason: str, *, rotate: bool, blocked: Optional[dict] = None
+    ) -> dict:
         """Move the chain's records from *seq* to the end aside into ``held/`` and append the
         ``signafaide.repair`` note that commits to them (§8 ``held/``); with *rotate*, the agent
         first gets a new key (unless its key comes from the environment)."""

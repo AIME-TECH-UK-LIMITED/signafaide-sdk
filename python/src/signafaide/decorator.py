@@ -271,7 +271,12 @@ class _Spec:
             rec.write(
                 "note",
                 calls_lib.REFUSED_PREFIX + b.earlier["decision"],
-                {"tool": self.name, "idempotency_key": b.key, "earlier": b.earlier["decision"], "earlier_state": b.earlier["state"]},
+                {
+                    "tool": self.name,
+                    "idempotency_key": b.key,
+                    "earlier": b.earlier["decision"],
+                    "earlier_state": b.earlier["state"],
+                },
                 agent=self.agent,
                 store_content=self.store_content,
             )
@@ -679,7 +684,8 @@ def record(
             idempotency=idem,
         )
     return _record_with(
-        _Spec(name or fn.__name__, agent, strict, store_content, meta, args=names, on_note=on_note, idempotency=idem), fn
+        _Spec(name or fn.__name__, agent, strict, store_content, meta, args=names, on_note=on_note, idempotency=idem),
+        fn,
     )
 
 

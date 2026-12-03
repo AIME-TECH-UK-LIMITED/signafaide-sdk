@@ -31,8 +31,14 @@ mod tests {
     #[test]
     fn keys() {
         let input = json!({"payment_id": "pay-1", "amount": 10});
-        assert_eq!(call_key("send_payment", &input, Some("/payment_id")).unwrap(), ("pay-1".into(), "argument"));
-        assert_eq!(call_key("t", &json!({"id": 42}), Some("/id")).unwrap(), ("42".into(), "argument"));
+        assert_eq!(
+            call_key("send_payment", &input, Some("/payment_id")).unwrap(),
+            ("pay-1".into(), "argument")
+        );
+        assert_eq!(
+            call_key("t", &json!({"id": 42}), Some("/id")).unwrap(),
+            ("42".into(), "argument")
+        );
         let g = call_key("t", &json!({"id": 4.5}), Some("/id")).unwrap();
         assert!(g.0.starts_with("g:") && g.0.len() == 34 && g.1 == "generated");
     }

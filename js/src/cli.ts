@@ -1153,14 +1153,18 @@ export function gatewayIdempotency(flags: readonly string[]): Record<string, Ide
     const eq = head.indexOf("=");
     const tool = eq < 0 ? head : head.slice(0, eq);
     const where = eq < 0 ? "generate" : head.slice(eq + 1);
-    if (!tool || tool in out) throw new Error(`--idempotency ${f}: name each tool once, as tool=/pointer or tool=generate`);
+    if (!tool || tool in out)
+      throw new Error(`--idempotency ${f}: name each tool once, as tool=/pointer or tool=generate`);
     const o: Idempotency = { field: where === "generate" ? null : where };
     for (const part of rest) {
       const [k, val] = part.split("=");
       if (k === "on" && val === undefined) o.on = true;
       else if (k === "receipt" && val) o.receipt = val;
       else if (k === "refuse" && (val === "unknown" || val === "unknown_or_confirmed")) o.refuse = val;
-      else throw new Error(`--idempotency ${f}: ${part} is not receipt=/pointer, refuse=unknown|unknown_or_confirmed or on`);
+      else
+        throw new Error(
+          `--idempotency ${f}: ${part} is not receipt=/pointer, refuse=unknown|unknown_or_confirmed or on`,
+        );
     }
     idempotencyConfig(o); // the same checks as in code: an error names what is wrong
     out[tool] = o;

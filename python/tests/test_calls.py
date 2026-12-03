@@ -29,7 +29,12 @@ def test_key_from_the_argument_and_a_confirmed_state_with_the_provider_reference
 
     send_payment("pay-1", 10)
     d, o = records(local_recorder)
-    assert d["content"]["meta"]["call"] == {"idempotency_key": "pay-1", "key_from": "argument", "field": "/payment_id", "attempt": 1}
+    assert d["content"]["meta"]["call"] == {
+        "idempotency_key": "pay-1",
+        "key_from": "argument",
+        "field": "/payment_id",
+        "attempt": 1,
+    }
     assert o["content"]["meta"]["call"] == {"state": "confirmed", "provider_ref": "tx-0001"}
     assert local_recorder.calls.summary("claims-project") == {"send_payment": {"confirmed": 1}}
 
@@ -109,7 +114,9 @@ def test_refuse_confirmed_too_and_the_default_lets_a_confirmed_key_be_reused(loc
         charge("c-1")
     refund("r-1")
     refund("r-1")
-    refund_decisions = [r for r in records(local_recorder) if r["envelope"]["name"] == "refund" and r["envelope"]["kind"] == "decision"]
+    refund_decisions = [
+        r for r in records(local_recorder) if r["envelope"]["name"] == "refund" and r["envelope"]["kind"] == "decision"
+    ]
     assert "would_refuse" not in refund_decisions[1]["content"]["meta"]["call"]
 
 

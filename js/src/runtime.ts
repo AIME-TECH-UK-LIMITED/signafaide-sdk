@@ -1568,7 +1568,13 @@ export class Recorder {
   /** Move the chain's records from `seq` to the end aside into `held/` and append the
    * `signafaide.repair` note that commits to them (§8 `held/`); with `rotate`, the agent first gets
    * a new key (unless its key comes from the environment). */
-  private hold(chain: string, seq: number, code: string, reason: string, rotate: boolean): { chain: string; held: string; records: number; newKey?: string; note: string } {
+  private hold(
+    chain: string,
+    seq: number,
+    code: string,
+    reason: string,
+    rotate: boolean,
+  ): { chain: string; held: string; records: number; newKey?: string; note: string } {
     const agent = chain.split("/")[2];
     const bucket = chain.split("/").slice(0, 2).join("/");
     const scope = scopeOf(bucket);

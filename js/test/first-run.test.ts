@@ -331,8 +331,14 @@ describe("protected in code, no checks file (6, 7)", () => {
 
   it("prove counts only calls of a protected tool before its first protected call, as the auditor view does", async () => {
     await ctx.rec.createSandbox();
-    const lookup = record((input: { invoice: string }) => input.invoice, { name: "lookup_invoice", agent: "support-bot" });
-    const send = protect(async (input: { to: string; body: string }) => input.to, { name: "send_email", agent: "support-bot" });
+    const lookup = record((input: { invoice: string }) => input.invoice, {
+      name: "lookup_invoice",
+      agent: "support-bot",
+    });
+    const send = protect(async (input: { to: string; body: string }) => input.to, {
+      name: "send_email",
+      agent: "support-bot",
+    });
     lookup({ invoice: "INV-1" });
     await send({ to: "ops@example.com", body: "Your parcel arrives tomorrow." });
     await ctx.rec.flush();

@@ -307,7 +307,11 @@ describe("records more than 7 days old (spec §3.1, §9 MAX_RECORD_AGE, issue #8
     const calls = recordCalls();
     await rec().flush(10_000, "bg");
     expect(recordCalls()).toBe(calls);
-    expect(rec().diagnose().map((b) => b.code)).toEqual(["too_old"]);
+    expect(
+      rec()
+        .diagnose()
+        .map((b) => b.code),
+    ).toEqual(["too_old"]);
     expect((await cli("status"))[0]).toBe(1);
     const before = rec().state.loadKey("claims-project").keyId;
     ctx.service.clockAheadMs = 0;

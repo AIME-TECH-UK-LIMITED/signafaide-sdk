@@ -1433,16 +1433,66 @@ pub fn hybrid_tampered() -> Vec<(&'static str, &'static str, Value, Inputs)> {
 /// Spec 1.2 §2.9: the idempotency key of a call, from a named argument or generated.
 fn calls_cases() -> Value {
     let cases: Vec<(&str, &str, Option<&str>, Value)> = vec![
-        ("a string argument", "send_payment", Some("/payment_id"), json!({"payment_id": "pay-1", "amount": 10})),
-        ("an integer argument", "book_room", Some("/booking"), json!({"booking": 42})),
-        ("a nested argument", "ship_order", Some("/order/id"), json!({"order": {"id": "o-7", "items": 2}})),
-        ("the argument is absent: generated", "send_payment", Some("/payment_id"), json!({"amount": 10})),
-        ("the argument is an object: generated", "send_payment", Some("/payment_id"), json!({"payment_id": {"v": 1}})),
-        ("the argument is a fraction: generated", "send_payment", Some("/payment_id"), json!({"payment_id": 1.5})),
-        ("the argument is empty: generated", "send_payment", Some("/payment_id"), json!({"payment_id": ""})),
-        ("no field: generated", "send_email", None, json!({"to": "a@example.com", "subject": "Invoice"})),
-        ("no field, key order does not matter", "send_email", None, json!({"subject": "Invoice", "to": "a@example.com"})),
-        ("no field, text beyond ASCII", "send_email", None, json!({"to": "b@example.com", "subject": "Facture \u{e9}t\u{e9} \u{20ac}"})),
+        (
+            "a string argument",
+            "send_payment",
+            Some("/payment_id"),
+            json!({"payment_id": "pay-1", "amount": 10}),
+        ),
+        (
+            "an integer argument",
+            "book_room",
+            Some("/booking"),
+            json!({"booking": 42}),
+        ),
+        (
+            "a nested argument",
+            "ship_order",
+            Some("/order/id"),
+            json!({"order": {"id": "o-7", "items": 2}}),
+        ),
+        (
+            "the argument is absent: generated",
+            "send_payment",
+            Some("/payment_id"),
+            json!({"amount": 10}),
+        ),
+        (
+            "the argument is an object: generated",
+            "send_payment",
+            Some("/payment_id"),
+            json!({"payment_id": {"v": 1}}),
+        ),
+        (
+            "the argument is a fraction: generated",
+            "send_payment",
+            Some("/payment_id"),
+            json!({"payment_id": 1.5}),
+        ),
+        (
+            "the argument is empty: generated",
+            "send_payment",
+            Some("/payment_id"),
+            json!({"payment_id": ""}),
+        ),
+        (
+            "no field: generated",
+            "send_email",
+            None,
+            json!({"to": "a@example.com", "subject": "Invoice"}),
+        ),
+        (
+            "no field, key order does not matter",
+            "send_email",
+            None,
+            json!({"subject": "Invoice", "to": "a@example.com"}),
+        ),
+        (
+            "no field, text beyond ASCII",
+            "send_email",
+            None,
+            json!({"to": "b@example.com", "subject": "Facture \u{e9}t\u{e9} \u{20ac}"}),
+        ),
         ("no arguments", "refresh_cache", None, json!(null)),
     ];
     let generated_keys: Vec<Value> = cases

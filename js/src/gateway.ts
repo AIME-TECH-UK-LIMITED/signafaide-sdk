@@ -473,7 +473,12 @@ class Gateway {
     let b: Begun | null = null;
     const cfg = this.idem.get(tool);
     if (cfg) {
-      b = this.rec.calls.begin(name, this.opts.agent || this.rec.defaultAgent, toJsonable(params.arguments) ?? null, cfg);
+      b = this.rec.calls.begin(
+        name,
+        this.opts.agent || this.rec.defaultAgent,
+        toJsonable(params.arguments) ?? null,
+        cfg,
+      );
       if (b.wouldRefuse && cfg.on && b.earlier) {
         const message = refusedMessage(tool, b);
         try {
@@ -489,7 +494,12 @@ class Gateway {
         this.diag(message);
         return key === undefined
           ? { drop: true }
-          : { reply: this.checkError(msg.id, new SignafaideBlocked(message, "blocked", { tool: name, ruledBy: "client", check: "retry" })) };
+          : {
+              reply: this.checkError(
+                msg.id,
+                new SignafaideBlocked(message, "blocked", { tool: name, ruledBy: "client", check: "retry" }),
+              ),
+            };
       }
       meta.call = decisionMeta(b);
     }
@@ -865,7 +875,11 @@ class Gateway {
     if (b) {
       const ran = !(notForwarded || (checks as { ran?: unknown } | undefined)?.ran === false);
       const type = (content.error as { type?: unknown } | undefined)?.type;
-      state = !ran ? "not_run" : type === "Cancelled" || type === "UpstreamExited" || type === "NoAnswer" ? "unknown" : "confirmed";
+      state = !ran
+        ? "not_run"
+        : type === "Cancelled" || type === "UpstreamExited" || type === "NoAnswer"
+          ? "unknown"
+          : "confirmed";
       const m: Record<string, unknown> = { state };
       const ref = state === "confirmed" ? providerRef(mcpResult(content.output), b.cfg) : null;
       if (ref !== null) m.provider_ref = ref;
