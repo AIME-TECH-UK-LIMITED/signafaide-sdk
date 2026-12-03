@@ -646,6 +646,13 @@ async function main() {
   const pinnedText = fs.readFileSync(path.join(root, "verifier/service-keys.json"), "utf8");
   const pinnedDoc = JSON.parse(pinnedText);
   const pinned0 = pinnedDoc.keys[0];
+  // A published list as the witness serves it: `first` in place of the first pinned key, the other
+  // pinned keys (a spare, a newer key) and their `pq_keys` as pinned, then `more`.
+  const asPinned = (first, more = [], extra = {}) => ({
+    keys: [first, ...pinnedDoc.keys.slice(1), ...more],
+    ...(pinnedDoc.pq_keys ? { pq_keys: pinnedDoc.pq_keys } : {}),
+    ...extra,
+  });
   const PUBLISHED = "https://signafaide.co.uk/.well-known/signafaide-keys.json";
   const pinnedArgs = [pack, "--agent-keys", agentKeys];
   const keysLine = (text) => text.stdout.trimEnd().split("\n").at(-2) ?? "";
@@ -711,17 +718,17 @@ async function main() {
         `${pinnedIn}, cross-checked with ${listed("superset")}; newer keys there, not pinned in this release: ${other.key_id} (a pack made since one of them became valid needs a newer signafaide-verify)`,
         "matched",
       ),
-      serve("superset", { keys: [...pinnedDoc.keys, other] }),
+      serve("superset", asPinned(pinned0, [other])),
       testCommands,
     );
     agrees(
       "published list with a field this release does not know",
       pinnedArgs,
       keysLineIs(`${pinnedIn}, cross-checked with ${listed("extra-field")}`, "matched"),
-      serve("extra-field", {
-        keys: [{ ...pinned0, algorithm: "ed25519", note: "a later field" }],
-        published: "2026-12-01",
-      }),
+      serve(
+        "extra-field",
+        asPinned({ ...pinned0, algorithm: "ed25519", note: "a later field" }, [], { published: "2026-12-01" }),
+      ),
       testCommands,
     );
     refused(
@@ -740,7 +747,7 @@ async function main() {
         `${pinnedIn}, cross-checked with ${listed("retired")}; ${pinned0.key_id} retired there at 2026-12-01T00:00:00.000Z, applied; newer keys there, not pinned in this release: ${other.key_id} (a pack made since one of them became valid needs a newer signafaide-verify)`,
         "matched",
       ),
-      serve("retired", { keys: [{ ...pinned0, valid_to: "2026-12-01T00:00:00.000Z" }, other] }),
+      serve("retired", asPinned({ ...pinned0, valid_to: "2026-12-01T00:00:00.000Z" }, [other])),
       testCommands,
     );
     // A malformed `revoked` there: KEYS DIFFER.
@@ -755,7 +762,7 @@ async function main() {
         `published list whose revoked is ${name}`,
         pinnedArgs,
         "its `revoked` is not a list of entries with a key_id",
-        serve(`revoked-${name.replace(/ /g, "-")}`, { keys: [pinned0], revoked }),
+        serve(`revoked-${name.replace(/ /g, "-")}`, asPinned(pinned0, [], { revoked })),
         true,
         testCommands,
       );
@@ -768,10 +775,12 @@ async function main() {
         `${pinnedIn}, cross-checked with ${listed("revoked")}; ${pinned0.key_id} revoked there, applied (no signature by it verifies); newer keys there, not pinned in this release: ${other.key_id} (a pack made since one of them became valid needs a newer signafaide-verify)`,
         "matched",
       ),
-      serve("revoked", {
-        keys: [pinned0, other],
-        revoked: [{ key_id: pinned0.key_id, reason: "compromised", scope: "later field" }],
-      }),
+      serve(
+        "revoked",
+        asPinned(pinned0, [other], {
+          revoked: [{ key_id: pinned0.key_id, reason: "compromised", scope: "later field" }],
+        }),
+      ),
       testCommands,
     );
     // Null revoked_at and reason read as absent, in every verifier (the core's Option fields).
@@ -782,10 +791,10 @@ async function main() {
         `${pinnedIn}, cross-checked with ${listed("revoked-nulls")}; ${pinned0.key_id} revoked there, applied (no signature by it verifies)`,
         "matched",
       ),
-      serve("revoked-nulls", {
-        keys: [pinned0],
-        revoked: [{ key_id: pinned0.key_id, revoked_at: null, reason: null }],
-      }),
+      serve(
+        "revoked-nulls",
+        asPinned(pinned0, [], { revoked: [{ key_id: pinned0.key_id, revoked_at: null, reason: null }] }),
+      ),
       testCommands,
     );
     // A valid_to that is not a protocol time string: malformed, KEYS DIFFER (§7).
@@ -798,7 +807,7 @@ async function main() {
         `published list whose pinned entry has a valid_to that is ${name}`,
         pinnedArgs,
         `${pinned0.key_id} has an invalid valid_to there`,
-        serve(`valid-to-${name.replace(/ /g, "-")}`, { keys: [{ ...pinned0, valid_to: to }] }),
+        serve(`valid-to-${name.replace(/ /g, "-")}`, asPinned({ ...pinned0, valid_to: to })),
         true,
         testCommands,
       );
@@ -806,7 +815,7 @@ async function main() {
       "published list with the pinned key's bytes changed",
       pinnedArgs,
       `${pinned0.key_id} has another public key there`,
-      serve("changed", { keys: [{ ...pinned0, public_key: other.public_key }] }),
+      serve("changed", asPinned({ ...pinned0, public_key: other.public_key })),
       true,
       testCommands,
     );

@@ -4,7 +4,12 @@ Notable changes to the signafAIde SDK: the TypeScript and Python packages, the M
 Every release shares one version number and is a git tag; changes to the spec (`spec/SPEC.md`) are noted with the release that made them.
 Records and packs written by a version verify with that version and later ones, unless an entry says otherwise.
 
-## v0.6.0 (unreleased)
+## v0.6.1 (2026-12-04)
+
+- The hosted witness moves to post-quantum service keys. Two hybrid keys (Ed25519 + ML-DSA-65) are published and pinned in this release: `70598609b1e97f23`, which the witness starts signing with on 10 December 2026 at 12:00 UTC, and `8c0a89ffd861a094`, a spare kept offline for a fast switch. The key in use until then, `7eb0111937aeef44`, stays pinned and gets its end time at the switch, so everything it signed keeps verifying.
+- Upgrade before 10 December 2026: from the switch the witness signs rule sets and the shared list with the new key, which releases up to 0.6.0 do not know. They keep enforcing the rule set and list they hold for 7 days, then refuse protected calls until upgraded. Packs made after the switch need `signafaide-verify` 0.6.1 or later.
+
+## v0.6.0 (2026-12-03)
 
 Spec 1.2: post-quantum signatures beside Ed25519. Records and packs written by 0.5.x and earlier verify with 0.6.0 unchanged (reported as classical only); packs, manifests and signatures from hybrid keys need 0.6.0 or later.
 

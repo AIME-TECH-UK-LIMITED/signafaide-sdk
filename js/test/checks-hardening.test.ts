@@ -18,6 +18,7 @@ import { CheckError, DEFAULT_SERVICE_KEYS, REVOKED_GRACE_MS } from "../src/check
 import { SigningKey, b64url, hashJson } from "../src/crypto.js";
 import { Client, DEFAULT_URL } from "../src/http.js";
 import { SignafaideSpanProcessor } from "../src/otel.js";
+import { keysDocument } from "../src/verifier.js";
 import { record, wrapTools } from "../src/record.js";
 import { Recorder, testMode } from "../src/runtime.js";
 import { records, useProject } from "./helpers.js";
@@ -244,16 +245,15 @@ describe("hardening: the witness's keys", () => {
       const served = vi.spyOn(Client.prototype, "serviceKeys");
       served.mockRejectedValueOnce(new Error("offline"));
       expect(await rec.checks.pullKeys()).toEqual(DEFAULT_SERVICE_KEYS);
-      served.mockResolvedValueOnce({ keys: [forged, ...DEFAULT_SERVICE_KEYS] } as never);
+      served.mockResolvedValueOnce(keysDocument([forged, ...DEFAULT_SERVICE_KEYS]) as never);
       expect(await rec.checks.pullKeys()).toEqual(DEFAULT_SERVICE_KEYS);
-      served.mockResolvedValueOnce({
-        keys: [...DEFAULT_SERVICE_KEYS],
-        revoked: [{ key_id: DEFAULT_SERVICE_KEYS[0].key_id, revoked_at: null }],
-      } as never);
-      expect(await rec.checks.pullKeys()).toEqual([]);
+      served.mockResolvedValueOnce(keysDocument([...DEFAULT_SERVICE_KEYS], [DEFAULT_SERVICE_KEYS[0].key_id]) as never);
+      // Revoking the first pinned key leaves the others (a spare, a newer key) in use.
+      const rest = DEFAULT_SERVICE_KEYS.filter((k) => k.key_id !== DEFAULT_SERVICE_KEYS[0].key_id);
+      expect(await rec.checks.pullKeys()).toEqual(rest);
       // A later list without the revocation never undoes it.
-      served.mockResolvedValueOnce({ keys: [...DEFAULT_SERVICE_KEYS] } as never);
-      expect(await rec.checks.pullKeys()).toEqual([]);
+      served.mockResolvedValueOnce(keysDocument([...DEFAULT_SERVICE_KEYS]) as never);
+      expect(await rec.checks.pullKeys()).toEqual(rest);
       expect(rec.checks.revokedKeys()).toEqual([DEFAULT_SERVICE_KEYS[0].key_id]);
       served.mockRestore();
     } finally {

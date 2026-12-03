@@ -464,7 +464,9 @@ describe("the published service keys (SPEC §5, spec 1.1)", () => {
     expect(pkg.files).toContain("service-keys.json");
     expect(pkg.exports["./service-keys.json"]).toBe("./service-keys.json");
     const { DEFAULT_SERVICE_KEYS } = await import("../src/checks-runtime.js");
-    expect(JSON.parse(spec).keys).toEqual(DEFAULT_SERVICE_KEYS);
+    // A hybrid key's ML-DSA-65 half is in the document's pq_keys; the SDK holds it on the key.
+    const { attachPqKeys } = await import("../src/crypto.js");
+    expect(attachPqKeys(JSON.parse(spec))).toEqual(DEFAULT_SERVICE_KEYS);
     const { DEFAULT_REVOKED } = await import("../src/checks-runtime.js");
     expect((JSON.parse(spec).revoked ?? []).map((r: { key_id: string }) => r.key_id)).toEqual(DEFAULT_REVOKED);
   });

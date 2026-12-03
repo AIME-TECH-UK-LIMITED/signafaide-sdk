@@ -443,7 +443,10 @@ def test_the_published_service_keys_ship_with_the_package():
     spec = (Path(__file__).resolve().parents[2] / "spec" / "service-keys.json").read_text()
     shipped = resources.files("signafaide").joinpath("service-keys.json").read_text()
     assert shipped == spec
-    assert json.loads(spec)["keys"] == list(DEFAULT_SERVICE_KEYS)
+    # A hybrid key's ML-DSA-65 half is in the document's pq_keys; the SDK holds it on the key.
+    from signafaide.crypto import attach_pq_keys
+
+    assert attach_pq_keys(json.loads(spec)) == list(DEFAULT_SERVICE_KEYS)
     from signafaide.checks_runtime import DEFAULT_REVOKED
 
     assert [r["key_id"] for r in json.loads(spec).get("revoked", [])] == list(DEFAULT_REVOKED)
