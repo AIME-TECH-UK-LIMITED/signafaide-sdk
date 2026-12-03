@@ -344,7 +344,7 @@ The chain is verified first; then each recorded decision with a co-signed outcom
 | `signafaide compare --module file.mjs:fn [--agent X] [--name N] [--from T] [--to T] [--limit N] [--upload [--values]]` | re-runs recorded decisions with a candidate and compares; `--values` sends the values too (stored-content decisions only) |
 | `signafaide claim` | prints the claim link again, what claiming gives and how many days an unclaimed sandbox has left |
 | `signafaide flush` | ships the outbox now (with no key it sends nothing and says so) |
-| `signafaide gateway [--agent X] [--name-prefix P] [--strict \| --strict-tools a,b] [--store-content] -- <command> [args...]` | runs an MCP server behind a recording proxy: every tool call that passes through is recorded, and one that cannot be recorded is not forwarded (see "Recording everything an agent can call") |
+| `signafaide gateway [--agent X] [--name-prefix P] [--strict \| --strict-tools a,b] [--store-content] [--idempotency tool=/pointer[,receipt=/pointer][,refuse=unknown_or_confirmed][,on]] -- <command> [args...]` | runs an MCP server behind a recording proxy: every tool call that passes through is recorded, and one that cannot be recorded is not forwarded (see "Recording everything an agent can call") |
 | `signafaide agent setup [--agent <name>]... [--url <witness>] [--dry-run] [--dir <project>]` | installs the MCP server and the skill in your coding agents, and the project note in CLAUDE.md and AGENTS.md (asked at a terminal); `--url` sets `SIGNAFAIDE_URL` in each MCP entry |
 | `signafaide mcp` | runs the MCP server over stdio, when the separate `signafaide-mcp` package is installed (`agent setup` configures `npx -y signafaide-mcp@<version>` instead) |
 

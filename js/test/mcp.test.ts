@@ -554,7 +554,7 @@ describe("error catalog", () => {
     const spec = fs.readFileSync(path.join(__dirname, "../../spec/SPEC.md"), "utf8");
     const table = spec.slice(spec.indexOf("| code | status | when |"), spec.indexOf("**Idempotency:**"));
     const codes = [...table.matchAll(/^\| `([a-z_]+)` \| (\d+) \|/gm)].map((m) => [m[1], Number(m[2])]);
-    expect(codes.length).toBe(11);
+    expect(codes.length).toBe(12); // 1.2 added too_old
     for (const [code, status] of codes) expect(ERRORS.find((e) => e.code === code)?.status).toBe(status);
   });
 });

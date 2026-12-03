@@ -148,7 +148,7 @@ describe("signafaide gateway (built command line)", () => {
     const none = new Gateway(["--agent", "x"], {}, []);
     expect(await none.closed).toEqual({ code: 2, signal: null });
     expect(none.stderr).toContain(
-      "usage: signafaide gateway [--agent X] [--name-prefix P] [--strict | --strict-tools a,b] [--store-content] -- <command> [args...]",
+      "usage: signafaide gateway [--agent X] [--name-prefix P] [--strict | --strict-tools a,b] [--store-content] [--idempotency tool=/pointer[,receipt=/pointer][,refuse=unknown_or_confirmed][,on]] -- <command> [args...]",
     );
     expect(none.stdout).toBe("");
 
