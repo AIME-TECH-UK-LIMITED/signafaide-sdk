@@ -8,7 +8,7 @@ use crate::drand::{check_round_time, verify_beacon, BeaconCheck};
 use crate::merkle::verify_path;
 use crate::model::*;
 use crate::ots::{DetachedFile, OtsStatus};
-use crate::sign::{self, Domain};
+use crate::sign::{self, Domain, SigKind};
 use crate::{plural, time, Error, Hash, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -75,6 +75,32 @@ pub struct Independent {
     pub agent_keys: bool,
 }
 
+/// The signature kinds of a pack (§7, spec 1.2). A record counts as hybrid when its client
+/// signature and its batch signature both verified as hybrid, and as classical only when both
+/// verified and either is classical only; a record whose signatures did not verify is in neither.
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Signatures {
+    pub records_hybrid: usize,
+    pub records_classical_only: usize,
+    /// The export statement's signature: `hybrid`, `classical_only`, or null when it did not verify.
+    pub export: Option<&'static str>,
+}
+
+impl Signatures {
+    /// `records: 2 hybrid (Ed25519 + ML-DSA-65), 1 classical only (Ed25519); export statement: hybrid`.
+    pub fn line(&self) -> String {
+        let export = match self.export {
+            Some("hybrid") => "hybrid",
+            Some(_) => "classical only",
+            None => "not verified",
+        };
+        format!(
+            "records: {} hybrid (Ed25519 + ML-DSA-65), {} classical only (Ed25519); export statement: {export}",
+            self.records_hybrid, self.records_classical_only
+        )
+    }
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct Report {
     /// `PASS` or `FAIL`.
@@ -106,6 +132,9 @@ pub struct Report {
     /// agent's records found and the rulings on their receipts. A report, never a failure.
     #[serde(rename = "tool_call_checks")]
     pub tool_checks: BTreeMap<String, AgentChecks>,
+    /// What kind of signatures the pack's verified records carry (spec 1.2): hybrid (Ed25519 and
+    /// ML-DSA-65) or classical only (Ed25519). A note, never a failure; null for an unreadable pack.
+    pub signatures: Option<Signatures>,
     /// Rules in words (§7, §10.5, spec 1.1): each valid rule set version of the pack's
     /// `rule_sets`, then each valid entry of its `local_rules`, in pack order.
     pub rules: Vec<RuleSetWords>,
@@ -191,6 +220,9 @@ impl Report {
         }
         for line in self.rules_lines() {
             out.push(format!("rules: {line}"));
+        }
+        if let Some(s) = &self.signatures {
+            out.push(format!("signatures: {}", s.line()));
         }
         out.push(self.result_line());
         out
@@ -528,9 +560,12 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         agent_keys: agent_src == KeySource::Independent,
     };
     let pack: Pack = match from_value::<Pack>(pack_json) {
-        Ok(p) if p.format != PACK_FORMAT => {
+        Ok(p) if p.format != PACK_FORMAT && p.format != PACK_FORMAT_2 => {
             return Ok(malformed(
-                format!("format is '{}', expected '{PACK_FORMAT}'", p.format),
+                format!(
+                    "format is '{}', expected '{PACK_FORMAT}' or '{PACK_FORMAT_2}'",
+                    p.format
+                ),
                 independent,
             ))
         }
@@ -545,7 +580,7 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         (Some(k), _) => k.clone(),
         (None, true) if !opts.by_service => {
             warnings.push("service keys were taken from the pack itself (--trust-embedded-keys); this does not prove the service signed it".into());
-            pack.service_keys.clone()
+            pack.service_keys_with_pq()?
         }
         _ => return Err(Error::new("service keys are required: pass --keys <file|url>, or --trust-embedded-keys to use the keys inside the pack")),
     };
@@ -562,23 +597,36 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         );
     }
     let keys = Keys(&service_keys, &opts.revoked_service_keys);
-    let agent_keys: Vec<AgentKey> = match (&opts.agent_keys, opts.trust_embedded_agent_keys || opts.by_service) {
+    let mut pq_conflicts: Vec<String> = Vec::new();
+    let mut agent_keys: Vec<AgentKey> = match (&opts.agent_keys, opts.trust_embedded_agent_keys || opts.by_service) {
         (Some(list), _) if !opts.by_service => list
             .iter()
             .map(|e| {
                 // A retirement or revocation can only narrow the window: the earlier of the
                 // customer's signed retirement (§2.5) and the service's record (§7) wins.
-                let held = pack
+                let in_pack = pack
                     .agent_keys
                     .iter()
-                    .find(|k| k.agent == e.agent && k.key_id == e.key_id && k.public_key == e.public_key)
-                    .and_then(|k| k.valid_to.clone());
+                    .find(|k| k.agent == e.agent && k.key_id == e.key_id && k.public_key == e.public_key);
+                let held = in_pack.and_then(|k| k.valid_to.clone());
+                // 1.2: a key is hybrid when either source gives its ML-DSA-65 half (a source can only
+                // make the rule stricter, as a retirement only narrows); two different halves for
+                // one key fail its records (check 3).
+                let pq = match (&e.pq_public_key, in_pack.and_then(|k| k.pq_public_key.clone())) {
+                    (Some(a), Some(b)) if *a != b => {
+                        pq_conflicts.push(e.key_id.clone());
+                        Some(a.clone())
+                    }
+                    (Some(a), _) => Some(a.clone()),
+                    (None, b) => b,
+                };
                 AgentKey {
                     agent: e.agent.clone(),
                     key_id: e.key_id.clone(),
                     public_key: e.public_key.clone(),
                     valid_from: e.valid_from.clone(),
                     valid_to: earliest(e.valid_to.clone(), held),
+                    pq_public_key: pq,
                 }
             })
             .collect(),
@@ -592,6 +640,14 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
             pack.agent_keys.clone()
         }
     };
+    for id in &pq_conflicts {
+        acc[2].fail(
+            format!("agent key {id}"),
+            "the agent keys and the pack give different ML-DSA-65 keys for it",
+        );
+    }
+    // A key whose two sources disagree verifies nothing.
+    agent_keys.retain(|k| !pq_conflicts.contains(&k.key_id));
     // The earliest any key of each agent was valid: no record of that agent is older (check 3).
     let mut first_key: BTreeMap<&str, i64> = BTreeMap::new();
     for k in &agent_keys {
@@ -648,10 +704,15 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
     }
 
     // 3. client signatures
+    let mut client_kinds: Vec<Option<SigKind>> = Vec::with_capacity(recs.len());
     for x in &recs {
         acc[2].checked += 1;
-        if let Err(e) = check_client_sig(x, &agent_keys) {
-            acc[2].fail(&x.label, e);
+        match check_client_sig(x, &agent_keys) {
+            Ok(kind) => client_kinds.push(Some(kind)),
+            Err(e) => {
+                acc[2].fail(&x.label, e);
+                client_kinds.push(None);
+            }
         }
     }
 
@@ -740,6 +801,7 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
     // 6. batch hashes and signatures (once per distinct batch)
     let mut batches: BTreeMap<(u64, Hash), &Receipt> = BTreeMap::new();
     let mut seen_batch_sigs = BTreeSet::new();
+    let mut batch_kinds: BTreeMap<(Hash, String), SigKind> = BTreeMap::new();
     for x in &recs {
         let rc = &x.r.receipt;
         let computed = match rc.batch.hash() {
@@ -760,11 +822,19 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
                 format!("batch hashes to {computed}, receipt says {}", rc.batch_hash),
             );
         }
-        if let Err(e) = keys
-            .active(&rc.service_key_id, &rc.batch.server_time)
-            .and_then(|k| sign::verify(&k.public_key, Domain::Batch, &computed, &rc.batch_sig))
-        {
-            acc[5].fail(&item, format!("batch_sig: {e}"));
+        match keys.active(&rc.service_key_id, &rc.batch.server_time).and_then(|k| {
+            sign::verify(
+                &k.public_key,
+                k.pq_public_key.as_deref(),
+                Domain::Batch,
+                &computed,
+                &rc.batch_sig,
+            )
+        }) {
+            Ok(kind) => {
+                batch_kinds.insert((rc.batch_hash, rc.batch_sig.clone()), kind);
+            }
+            Err(e) => acc[5].fail(&item, format!("batch_sig: {e}")),
         }
         batches.insert((rc.batch.seq, computed), rc);
     }
@@ -803,7 +873,7 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
                 let at = g["server_time"].as_str().unwrap_or_default();
                 if let Err(e) = keys
                     .active(&rc.service_key_id, at)
-                    .and_then(|k| sign::verify(&k.public_key, Domain::Ruling, &gh, sig))
+                    .and_then(|k| sign::verify(&k.public_key, k.pq_public_key.as_deref(), Domain::Ruling, &gh, sig))
                 {
                     acc[5].fail(&item, format!("ruling_sig: {e}"));
                 }
@@ -892,10 +962,15 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
             }
         };
         if head_sigs.insert((hh, rc.head_sig.clone())) {
-            if let Err(e) = keys
-                .active(&rc.service_key_id, &rc.head.server_time)
-                .and_then(|k| sign::verify(&k.public_key, Domain::Head, &hh, &rc.head_sig))
-            {
+            if let Err(e) = keys.active(&rc.service_key_id, &rc.head.server_time).and_then(|k| {
+                sign::verify(
+                    &k.public_key,
+                    k.pq_public_key.as_deref(),
+                    Domain::Head,
+                    &hh,
+                    &rc.head_sig,
+                )
+            }) {
                 acc[7].fail(&item, format!("head_sig: {e}"));
             }
             if held(&rc.head.agent, rc.head.seq).is_some_and(|h| h != rc.head.record_hash) {
@@ -910,8 +985,18 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         }
     }
     // The service's signed export statement: project, env, generated, filter, heads, records.
+    let mut export_kind: Option<SigKind> = None;
     match pack.statement().and_then(|st| st.hash()) {
-        Ok(h) if keys.any(Domain::Export, &h, &pack.export_sig, &pack.generated) => {}
+        Ok(h) if keys.any(Domain::Export, &h, &pack.export_sig, &pack.generated) => {
+            export_kind = crate::keyset::any_key_kind(
+                keys.0,
+                keys.1,
+                &pack.generated,
+                Domain::Export,
+                &h,
+                &pack.export_sig,
+            );
+        }
         Ok(_) => acc[7].fail(
             "export statement",
             "export_sig does not verify with any service key active at generated: the pack's filter, heads, generated time or records were changed after the service signed it",
@@ -1436,6 +1521,19 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
     let result = if ok { "PASS" } else { "FAIL" };
     let scope = scope_text(&pack.filter, &pack.generated);
     let counts = counts_text(&checks.iter().map(|c| (c.id, c.status)).collect::<Vec<_>>());
+    // Signature kinds (spec 1.2): per record, its client signature and its batch signature.
+    let mut signatures = Signatures {
+        export: export_kind.map(SigKind::as_str),
+        ..Signatures::default()
+    };
+    for (x, client) in recs.iter().zip(&client_kinds) {
+        let rc = &x.r.receipt;
+        match (client, batch_kinds.get(&(rc.batch_hash, rc.batch_sig.clone()))) {
+            (Some(SigKind::Hybrid), Some(SigKind::Hybrid)) => signatures.records_hybrid += 1,
+            (Some(_), Some(_)) => signatures.records_classical_only += 1,
+            _ => {}
+        }
+    }
     Ok(Report {
         result,
         result_line: result_line(result, service_src, agent_src, opts.by_service, &counts, Some(&scope)),
@@ -1452,6 +1550,7 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         telemetry: tool_telemetry,
         tool_checks,
         rules: words,
+        signatures: Some(signatures),
     })
 }
 
@@ -1501,7 +1600,7 @@ fn check_rule_set(entry: &Value, pack: &Pack, keys: &Keys) -> Result<(crate::che
     }
     let hash = crate::hash::hash_json(doc)?;
     keys.active(kid, &rs.issued)
-        .and_then(|k| sign::verify(&k.public_key, Domain::Rules, &hash, sig))
+        .and_then(|k| sign::verify(&k.public_key, k.pq_public_key.as_deref(), Domain::Rules, &hash, sig))
         .map_err(|e| Error::new(format!("rule set version {}: {e}", rs.version)))?;
     Ok((rs, hash.hex()))
 }
@@ -1579,7 +1678,7 @@ fn consistent(r: &PackRecord, pack: &Pack) -> Result<()> {
     Ok(())
 }
 
-fn check_client_sig(x: &Rec, agent_keys: &[AgentKey]) -> Result<()> {
+fn check_client_sig(x: &Rec, agent_keys: &[AgentKey]) -> Result<SigKind> {
     let e = &x.r.envelope;
     let k = agent_keys
         .iter()
@@ -1600,7 +1699,13 @@ fn check_client_sig(x: &Rec, agent_keys: &[AgentKey]) -> Result<()> {
             )));
         }
     }
-    sign::verify(&k.public_key, Domain::Record, &x.hash, &x.r.sig)
+    sign::verify(
+        &k.public_key,
+        k.pq_public_key.as_deref(),
+        Domain::Record,
+        &x.hash,
+        &x.r.sig,
+    )
 }
 
 /// Check 11 for one anchor: the proof's digest (the anchor hash, §4) and status, and each
@@ -1707,10 +1812,16 @@ pub fn heads_from_text(text: &str) -> Result<Vec<SignedHead>> {
 pub fn agent_keys_from_text(text: &str) -> Result<Vec<AgentKeyEntry>> {
     let v: Value = serde_json::from_str(text).map_err(|e| Error::new(format!("agent keys: {e}")))?;
     let doc: AgentKeysDocument = from_value(&v).map_err(|e| Error::new(format!("agent keys: {e}")))?;
-    if doc.format != AGENT_KEYS_FORMAT {
+    if doc.format != AGENT_KEYS_FORMAT && doc.format != AGENT_KEYS_FORMAT_2 {
         return Err(Error::new(format!(
-            "agent keys: format is '{}', expected '{AGENT_KEYS_FORMAT}'",
+            "agent keys: format is '{}', expected '{AGENT_KEYS_FORMAT}' or '{AGENT_KEYS_FORMAT_2}'",
             doc.format
+        )));
+    }
+    // A `/1` manifest is the format before 1.2: it holds classical keys only.
+    if doc.format == AGENT_KEYS_FORMAT && doc.keys.iter().any(|k| k.pq_public_key.is_some()) {
+        return Err(Error::new(format!(
+            "agent keys: a '{AGENT_KEYS_FORMAT}' manifest holds no ML-DSA-65 keys ('{AGENT_KEYS_FORMAT_2}' does)"
         )));
     }
     for k in &doc.keys {
@@ -1770,6 +1881,7 @@ fn malformed(why: String, independent: Independent) -> Report {
         telemetry: BTreeMap::new(),
         tool_checks: BTreeMap::new(),
         rules: vec![],
+        signatures: None,
     }
 }
 

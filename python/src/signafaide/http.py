@@ -214,10 +214,19 @@ class Client:
         return self.request("POST", "/v1/sandbox", {}, auth=False)
 
     def register_agent(
-        self, name: str, public_key: str, valid_from: str, proof: str, rotation: Optional[dict] = None
+        self,
+        name: str,
+        public_key: str,
+        valid_from: str,
+        proof: str,
+        rotation: Optional[dict] = None,
+        pq_public_key: Optional[str] = None,
     ) -> dict:
-        """§2.4: the registration with its proof of possession (and rotation signature)."""
+        """§2.4: the registration with its proof of possession (and rotation signature); a hybrid
+        key (1.2) also sends its ``pq_public_key``, and both signatures are hybrid."""
         body: dict = {"name": name, "public_key": public_key, "valid_from": valid_from, "proof": proof}
+        if pq_public_key is not None:
+            body["pq_public_key"] = pq_public_key
         if rotation:
             body["rotation"] = rotation
         return self.request("POST", "/v1/agents", body)

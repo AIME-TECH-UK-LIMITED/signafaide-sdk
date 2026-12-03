@@ -86,14 +86,21 @@ describe("pack verifier", () => {
     const lines = String(r).split("\n");
     expect(lines[0]).toMatch(/^signafAIde pack prj_\w+ \(test\), 5 records$/);
     expect(lines[1]).toMatch(/^ 1\. Envelope schema +PASS +5 records$/);
-    expect(lines).toHaveLength(16);
-    expect(lines.at(-3)).toBe(
+    expect(lines).toHaveLength(17);
+    expect(lines.at(-4)).toBe(
       "pending: co-signed, waiting for the public timestamp (an anchor is made every hour and usually confirms within a few hours); never counted as passed",
     );
     // Tool coverage (§7), a note before the result line: this agent declared no tool list.
-    expect(lines.at(-2)).toBe(
+    expect(lines.at(-3)).toBe(
       "coverage: claims-project: no tool list was declared, so the pack cannot show which of the agent's tools are recorded",
     );
+    // Spec 1.2: the SDK's keys and the (fake) witness's key are hybrid, so every record round-trips
+    // with both signatures.
+    expect(lines.at(-2)).toBe(
+      "signatures: records: 5 hybrid (Ed25519 + ML-DSA-65), 0 classical only (Ed25519); export statement: hybrid",
+    );
+    expect(pack.format).toBe("signafaide-pack/2");
+    expect(pack.records.every((x: any) => x.sig.includes(".") && x.receipt.batch_sig.includes("."))).toBe(true);
     expect(r.coverage).toEqual({ "claims-project": { declared: [], undeclared_recorded: [], declared_at_seq: null } });
     expect(noCounts(lines.at(-1))).toBe(`PASS${SCOPE}${pack.generated}`);
   });

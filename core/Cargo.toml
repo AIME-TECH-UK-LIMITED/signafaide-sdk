@@ -1,6 +1,6 @@
 [package]
 name = "signafaide-core"
-version = "0.5.9"
+version = "0.6.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "signafAIde protocol v1: canonical JSON, hashes, signatures, Merkle proofs, records and the verification-pack verifier"
@@ -19,6 +19,8 @@ sha1 = "0.11"
 ripemd = "0.2"
 sha3 = "0.12"
 ed25519-dalek = "3"
+# ML-DSA-65 (FIPS 204), the post-quantum half of a hybrid signature (§1). RustCrypto, pure Rust.
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
 base64 = "0.23"
 hex = "0.4"
 drand-verify = { version = "0.6", optional = true }

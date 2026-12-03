@@ -1,4 +1,10 @@
-"""Hashes, domain-separated Ed25519 and RFC 6962 Merkle proofs (SPEC §1, §3.2)."""
+"""Hashes, domain-separated Ed25519 (with ML-DSA-65 beside it for a hybrid key) and RFC 6962 Merkle
+proofs (SPEC §1, §3.2).
+
+Specification 1.2: a hybrid key signs the same message with Ed25519 and ML-DSA-65 (FIPS 204, empty
+context) and writes ``<ed25519>.<ml-dsa-65>``. Which kind a key is comes from where its public key is
+learned (its ``pq_public_key``), never from the signature: a hybrid key's signature without a valid
+ML-DSA-65 half does not verify."""
 
 from __future__ import annotations
 
@@ -8,8 +14,9 @@ import re
 import secrets
 from typing import Any, Sequence
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from .jcs import canonicalize
@@ -93,43 +100,158 @@ def signed_message(domain: str, hash_hex: str) -> bytes:
     return f"signafaide/v1/{domain}\n".encode() + bytes.fromhex(hash_hex)
 
 
-class SigningKey:
-    """An Ed25519 private key. Only ``sign`` touches the private half."""
+ML_DSA_65_PUBLIC_KEY_BYTES = 1952
+ML_DSA_65_SIGNATURE_BYTES = 3309
 
-    def __init__(self, seed: bytes):
+
+class SigningKey:
+    """An Ed25519 private key and, for a hybrid key (1.2), an ML-DSA-65 key beside it, each from
+    its own 32-byte seed. Only ``sign`` touches the private halves."""
+
+    def __init__(self, seed: bytes, pq_seed: "bytes | None" = None):
         if len(seed) != 32:
             raise ValueError("an Ed25519 seed is 32 bytes")
         self._sk = Ed25519PrivateKey.from_private_bytes(seed)
         self.public_key = self._sk.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
         self.key_id = key_id(self.public_key)
+        self._pq = None
+        self.pq_public_key: "bytes | None" = None
+        if pq_seed is not None:
+            if len(pq_seed) != 32:
+                raise ValueError("an ML-DSA-65 seed is 32 bytes")
+            try:
+                self._pq = mldsa.MLDSA65PrivateKey.from_seed_bytes(pq_seed)
+            except UnsupportedAlgorithm:
+                raise RuntimeError(
+                    "this build of the cryptography library cannot do ML-DSA-65 (it needs cryptography 48 or later "
+                    "with OpenSSL 3.5 or later, as the PyPI wheels have): pip install -U cryptography"
+                ) from None
+            self.pq_public_key = self._pq.public_key().public_bytes_raw()
 
     @classmethod
-    def generate(cls) -> "SigningKey":
+    def generate(cls, hybrid: bool = True) -> "SigningKey":
+        """A new key: hybrid (Ed25519 and ML-DSA-65) unless ``hybrid`` is False."""
         sk = Ed25519PrivateKey.generate()
-        return cls(
-            sk.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
+        seed = sk.private_bytes(
+            serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()
         )
+        return cls(seed, secrets.token_bytes(32) if hybrid else None)
+
+    @property
+    def hybrid(self) -> bool:
+        return self._pq is not None
 
     def seed(self) -> bytes:
         return self._sk.private_bytes(
             serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()
         )
 
+    def pq_seed(self) -> "bytes | None":
+        return self._pq.private_bytes_raw() if self._pq is not None else None
+
     def sign(self, domain: str, hash_hex: str) -> str:
-        """base64url Ed25519 signature over ``signafaide/v1/<domain>\\n`` + raw hash."""
-        return b64url(self._sk.sign(signed_message(domain, hash_hex)))
+        """base64url Ed25519 signature over ``signafaide/v1/<domain>\\n`` + raw hash; for a hybrid
+        key ``<ed25519>.<ml-dsa-65>``, both over the same bytes."""
+        m = signed_message(domain, hash_hex)
+        ed = b64url(self._sk.sign(m))
+        return ed if self._pq is None else f"{ed}.{b64url(self._pq.sign(m))}"
 
 
-def verify_sig(public_key_b64: str, domain: str, hash_hex: str, sig_b64: str) -> bool:
+def sig_kind(
+    public_key_b64: str, domain: str, hash_hex: str, sig_b64: str, pq_public_key_b64: "str | None" = None
+) -> "str | None":
+    """``classical_only`` or ``hybrid`` when the signature verifies with the key, else None (§1, 1.2).
+
+    A classical key (no ``pq_public_key_b64``) takes an Ed25519 signature alone; a hybrid key takes
+    only ``<ed25519>.<ml-dsa-65>`` with both halves valid, so stripping the ML-DSA-65 half fails."""
     try:
+        if not isinstance(sig_b64, str):
+            return None
+        parts = sig_b64.split(".")
+        if len(parts) > 2 or (len(parts) == 2) != (pq_public_key_b64 is not None):
+            return None
+        m = signed_message(domain, hash_hex)
         pk = b64url_decode(public_key_b64)
-        sig = b64url_decode(sig_b64)
+        sig = b64url_decode(parts[0])
         if len(pk) != 32 or len(sig) != 64:
-            return False
-        Ed25519PublicKey.from_public_bytes(pk).verify(sig, signed_message(domain, hash_hex))
-        return True
-    except (InvalidSignature, ValueError, TypeError):
+            return None
+        Ed25519PublicKey.from_public_bytes(pk).verify(sig, m)
+        if pq_public_key_b64 is None:
+            return "classical_only"
+        pq = b64url_decode(pq_public_key_b64)
+        pq_sig = b64url_decode(parts[1])
+        if len(pq) != ML_DSA_65_PUBLIC_KEY_BYTES or len(pq_sig) != ML_DSA_65_SIGNATURE_BYTES:
+            return None
+        mldsa.MLDSA65PublicKey.from_public_bytes(pq).verify(pq_sig, m)
+        return "hybrid"
+    except (InvalidSignature, ValueError, TypeError, UnsupportedAlgorithm):
+        # A library without ML-DSA-65 verifies no hybrid signature: it fails closed, never downgrades.
+        return None
+
+
+def sig_shape_ok(sig: Any) -> bool:
+    """A signature's form (§1, 1.2): a base64url Ed25519 signature, alone or followed by ``.`` and a
+    base64url ML-DSA-65 signature."""
+    try:
+        parts = sig.split(".")
+        return (
+            len(parts) <= 2
+            and len(b64url_decode(parts[0])) == 64
+            and (len(parts) == 1 or len(b64url_decode(parts[1])) == ML_DSA_65_SIGNATURE_BYTES)
+        )
+    except (AttributeError, ValueError, TypeError):
         return False
+
+
+def verify_sig(
+    public_key_b64: str, domain: str, hash_hex: str, sig_b64: str, pq_public_key_b64: "str | None" = None
+) -> bool:
+    return sig_kind(public_key_b64, domain, hash_hex, sig_b64, pq_public_key_b64) is not None
+
+
+def valid_pq_public_key(pq_public_key_b64: Any) -> bool:
+    """A well-formed base64url ML-DSA-65 public key (1952 bytes)."""
+    try:
+        return (
+            isinstance(pq_public_key_b64, str) and len(b64url_decode(pq_public_key_b64)) == ML_DSA_65_PUBLIC_KEY_BYTES
+        )
+    except ValueError:
+        return False
+
+
+def attach_pq_keys(doc: Any) -> "list[dict]":
+    """The ``keys`` of a keys document (§5) with each hybrid key's ``pq_public_key`` from the
+    document's ``pq_keys`` (1.2) set on a copy of its entry. Raises ValueError when a ``pq_keys``
+    entry is malformed, names no key, or names one twice."""
+    keys = [dict(k) for k in doc["keys"]]
+    pq_keys = doc.get("pq_keys", [])
+    if not isinstance(pq_keys, list):
+        raise ValueError("pq_keys must be a list")
+    for p in pq_keys:
+        if (
+            not isinstance(p, dict)
+            or set(p) != {"key_id", "pq_public_key"}
+            or not valid_pq_public_key(p["pq_public_key"])
+        ):
+            raise ValueError("a pq_keys entry is {key_id, pq_public_key} with an ML-DSA-65 public key")
+        match = [k for k in keys if k.get("key_id") == p["key_id"]]
+        if not match:
+            raise ValueError(f"pq key {p['key_id']} names no service key")
+        if "pq_public_key" in match[0]:
+            raise ValueError(f"pq key {p['key_id']} is listed twice")
+        match[0]["pq_public_key"] = p["pq_public_key"]
+    return keys
+
+
+def pq_keys_of(keys: "Sequence[dict]") -> "list[dict]":
+    """The ``pq_keys`` of key entries that carry ``pq_public_key`` (for a keys document or a pack)."""
+    return [{"key_id": k["key_id"], "pq_public_key": k["pq_public_key"]} for k in keys if k.get("pq_public_key")]
+
+
+def strip_pq(keys: "Sequence[dict]") -> "list[dict]":
+    """Key entries as a keys document lists them: without ``pq_public_key`` (§5: an entry never gains
+    fields; the ML-DSA-65 halves are in ``pq_keys``)."""
+    return [{k: v for k, v in e.items() if k != "pq_public_key"} for e in keys]
 
 
 # --- RFC 6962 Merkle tree -------------------------------------------------------

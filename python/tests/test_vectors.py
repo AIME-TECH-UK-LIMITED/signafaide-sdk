@@ -240,8 +240,11 @@ def options(case, v, **kw):
         "bitcoin": roots_from_vector(case["bitcoin"]) if "bitcoin" in case else None,
         "by_service": case.get("by_service", False),
         "service_keys_plain_http": case.get("service_keys_plain_http", False),
+        "trust_embedded_keys": case.get("trust_embedded_keys", False),
     }
     o.update(kw)
+    if case.get("trust_embedded_keys"):
+        return None, o
     return load_service_keys(case.get("keys") or v["keys_document"]), o
 
 
@@ -288,7 +291,6 @@ def test_key_lifecycle_packs(v, bls):
             pack,
             None if c.get("trust_embedded_keys") else keys,
             **o,
-            trust_embedded_keys=bool(c.get("trust_embedded_keys")),
             revoked_service_keys=revoked + [x for x in c.get("revoked", []) if x not in revoked],
         )
         assert r.result_line == c["expect"]["result_line"], c["name"]
@@ -365,6 +367,9 @@ def test_variants(v, bls):
         assert {c.id: c.value or c.status for c in r.checks} == case["expect"]["checks"], (case["name"], str(r))
         if "chain_note" in case["expect"]:
             assert case["expect"]["chain_note"] in r.check("chain").detail, (case["name"], str(r))
+        # Spec 1.2: the signature kinds and their line, as the Rust and TypeScript verifiers give them.
+        assert r.to_dict()["signatures"] == case["expect"]["signatures"], case["name"]
+        assert f"signatures: {case['expect']['signatures_line']}" in str(r).splitlines(), case["name"]
         # Tool coverage (§7): the same object and the same lines as the Rust and TypeScript verifiers.
         assert r.to_dict()["coverage"] == case["expect"]["coverage"], case["name"]
         assert r.coverage_lines() == case["expect"]["coverage_lines"], case["name"]
@@ -403,7 +408,7 @@ def test_pack_without_bls_says_not_checked(v):
 
 
 def test_tampered_packs(v, bls):
-    assert len(v["tampered"]) == 59
+    assert len(v["tampered"]) == 69
     for case in v["tampered"]:
         keys, o = options(case, v, drand=bls)
         r = verify_pack(case["pack"], keys, **o)
@@ -442,3 +447,62 @@ def test_the_published_service_keys_ship_with_the_package():
     from signafaide.checks_runtime import DEFAULT_REVOKED
 
     assert [r["key_id"] for r in json.loads(spec).get("revoked", [])] == list(DEFAULT_REVOKED)
+
+
+def test_hybrid_signatures(v):
+    """Spec 1.2: hybrid keys from their seeds (FIPS 204 keygen agrees across languages), the vectors'
+    signatures verify, every downgrade or damaged case fails, and signing here verifies there."""
+    from signafaide.crypto import SigningKey, b64url, sig_kind, sig_shape_ok
+    from signafaide.records import manifest_errors, registration
+
+    hy = v["hybrid"]
+    keys = {}
+    for k in hy["keys"]:
+        sk = SigningKey(bytes.fromhex(k["seed_hex"]), bytes.fromhex(k["pq_seed_hex"]))
+        assert b64url(sk.public_key) == k["public_key"] and sk.key_id == k["key_id"]
+        assert b64url(sk.pq_public_key) == k["pq_public_key"], k["name"]
+        keys[k["name"]] = (k["public_key"], k["pq_public_key"])
+        # Hedged ML-DSA signs differently each time; both verify.
+        a, b = sk.sign("record", "00" * 32), sk.sign("record", "00" * 32)
+        assert a != b and sig_kind(k["public_key"], "record", "00" * 32, a, k["pq_public_key"]) == "hybrid"
+    for s in hy["signatures"]:
+        pk, pq = keys[s["key"]]
+        assert sig_kind(pk, s["domain"], s["hash"], s["sig"], pq) == "hybrid", s["domain"]
+        assert sig_shape_ok(s["sig"])
+    inv = hy["invalid_signatures"]
+    for c in inv["cases"]:
+        pk, pq = keys[c["key"]]
+        assert sig_kind(pk, inv["domain"], inv["hash"], c["sig"], pq if c["pq_known"] else None) is None, c["name"]
+    cl = hy["classical"]
+    assert sig_kind(cl["public_key"], cl["domain"], cl["hash"], cl["sig"]) == "classical_only"
+    reg = hy["registration"]["registration"]
+    assert registration(**reg) == reg
+    assert (
+        sig_kind(
+            reg["public_key"],
+            "register",
+            hy["registration"]["registration_hash"],
+            hy["registration"]["proof"],
+            reg["pq_public_key"],
+        )
+        == "hybrid"
+    )
+    for name in ("agent_keys_document", "rotated_agent_keys_document"):
+        assert manifest_errors(hy[name]) == [], name
+    assert manifest_errors({**hy["agent_keys_document"], "format": "signafaide-agent-keys/1"})
+    stripped = {k: x for k, x in hy["agent_keys_document"]["keys"][0].items() if k != "pq_public_key"}
+    assert manifest_errors({"format": "signafaide-agent-keys/2", "keys": [stripped]})
+    service = load_service_keys(hy["keys_document"])
+    assert service[0]["pq_public_key"] == keys["service"][1]
+    with pytest.raises(ValueError):
+        load_service_keys({**hy["keys_document"], "pq_keys": hy["keys_document"]["pq_keys"] * 2})
+    kh = hy["keys_hash"]
+    from signafaide.verifier import service_keys_hash
+
+    assert service_keys_hash(load_service_keys(kh["keys_document"]), _epoch(kh["created"])) == kh["keys_hash"]
+
+
+def _epoch(t):
+    from signafaide.verifier import _epoch_ms
+
+    return _epoch_ms(t)

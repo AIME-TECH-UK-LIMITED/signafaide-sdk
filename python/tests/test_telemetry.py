@@ -142,7 +142,7 @@ def test_cli_events_never_fail_the_command(cli, service, tmp_path, monkeypatch, 
     pack = tmp_path / "p.json"
     cli("export", "-o", str(pack))
     keys = tmp_path / "k.json"
-    keys.write_text(json.dumps({"keys": [service.key_doc]}))
+    keys.write_text(json.dumps(service.keys_document()))
     monkeypatch.setenv("SIGNAFAIDE_URL", dead_url)  # the event cannot be delivered
     code, out = cli("verify", str(pack), "--keys", str(keys))
     # The result line, then the sandbox's claim step from sandbox.json (the witness cannot be asked).

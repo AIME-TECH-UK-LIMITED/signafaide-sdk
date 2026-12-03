@@ -8,7 +8,19 @@
  */
 
 import { hexToBytes } from "@noble/hashes/utils";
-import { HEX64, b64urlDecode, checkContent, hashJson, keyId, sha256Hex, verifyInclusion, verifySig } from "./crypto.js";
+import {
+  HEX64,
+  attachPqKeys,
+  b64urlDecode,
+  checkContent,
+  hashJson,
+  keyId,
+  sha256Hex,
+  sigKind,
+  verifyInclusion,
+  verifySig,
+  type SigKind,
+} from "./crypto.js";
 import { parseJson } from "./jcs.js";
 import { base64Decode, blockAttestations, otsStatus } from "./ots.js";
 import {
@@ -119,7 +131,27 @@ export interface KeyDoc {
   valid_from?: string | null;
   valid_to?: string | null;
   agent?: string;
+  /** The ML-DSA-65 half of a hybrid key (spec 1.2): an agent key's own field; a service key's from
+   * its keys document's `pq_keys` (a pack's `service_pq_keys`). */
+  pq_public_key?: string;
 }
+
+/** Spec 1.2: the kinds of a pack's verified signatures. */
+export interface Signatures {
+  records_hybrid: number;
+  records_classical_only: number;
+  export: SigKind | null;
+}
+
+/** `records: 2 hybrid (Ed25519 + ML-DSA-65), 1 classical only (Ed25519); export statement: hybrid` (1.2). */
+export function signaturesLine(s: Signatures): string {
+  const exp = s.export === "hybrid" ? "hybrid" : s.export === "classical_only" ? "classical only" : "not verified";
+  return `records: ${s.records_hybrid} hybrid (Ed25519 + ML-DSA-65), ${s.records_classical_only} classical only (Ed25519); export statement: ${exp}`;
+}
+
+export const PACK_FORMAT = "signafaide-pack/1";
+/** The pack format when any key in it is hybrid (spec 1.2); a reader of 1.2 takes both. */
+export const PACK_FORMAT_2 = "signafaide-pack/2";
 export interface DrandBeacon {
   chain: string;
   round: number;
@@ -282,6 +314,8 @@ export class Report {
   /** Rules in words (§7, §10.5, spec 1.1): each valid `rule_sets` entry, then each valid
    * `local_rules` entry, in pack order. A report, never a failure. */
   rules: RuleSetWords[] = [];
+  /** Spec 1.2: the kinds of the pack's verified signatures; null for local state and an unreadable pack. */
+  signatures: Signatures | null = null;
 
   constructor(
     readonly checks: Check[],
@@ -399,6 +433,7 @@ export class Report {
     out.push(...this.telemetryLines().map((l) => `telemetry: ${l}`));
     out.push(...this.toolChecksLines().map((l) => `tool-call checks: ${l}`));
     out.push(...this.rulesLines().map((l) => `rules: ${l}`));
+    if (this.signatures) out.push(`signatures: ${signaturesLine(this.signatures)}`);
     out.push(...this.after);
     out.push(...this.blocked.map((b) => `BLOCKED ${b}`));
     out.push(this.resultLine);
@@ -440,6 +475,7 @@ export class Report {
       telemetry: this.telemetry,
       tool_call_checks: this.toolChecks,
       rules: this.rules,
+      signatures: this.signatures,
       ...(this.after.length ? { not_yet: this.after } : {}),
       ...(this.blocked.length ? { blocked: this.blocked } : {}),
     };
@@ -478,7 +514,11 @@ export type CrossCheckResult =
       newer: string[];
       retired: [string, string][];
       revoked: string[];
-      document: { keys: KeyDoc[]; revoked: { key_id: string }[] };
+      document: {
+        keys: KeyDoc[];
+        revoked: { key_id: string }[];
+        pq_keys?: { key_id: string; pq_public_key: string }[];
+      };
     };
 
 /** The published keys document (its text) against a release's pinned keys document (§5, §7). */
@@ -503,8 +543,16 @@ export function crossCheckKeys(pinnedDoc: unknown, published: string): CrossChec
   const keys = pinnedSet.keys.map((p) => ({ ...p }));
   for (const p of keys) {
     const k = doc.keys.find((x: any) => str(x, "key_id") === p.key_id);
+    // 1.2: a hybrid key's ML-DSA-65 half is listed with it from its first listing and never changes.
+    const pqThere = Array.isArray(doc.pq_keys)
+      ? (str(
+          doc.pq_keys.find((x: any) => str(x, "key_id") === p.key_id),
+          "pq_public_key",
+        ) ?? undefined)
+      : undefined;
     if (!k) problems.push(`${p.key_id} is not in the published list`);
     else if (str(k, "public_key") !== p.public_key) problems.push(`${p.key_id} has another public key there`);
+    else if (pqThere !== p.pq_public_key) problems.push(`${p.key_id} has another ML-DSA-65 public key there`);
     else if (str(k, "valid_from") !== p.valid_from) problems.push(`${p.key_id} has another valid_from there`);
     else if (k.valid_to != null) {
       // A valid_to that is not a protocol time string makes the document malformed (§7).
@@ -527,7 +575,19 @@ export function crossCheckKeys(pinnedDoc: unknown, published: string): CrossChec
   const newer = doc.keys
     .map((x: any) => str(x, "key_id"))
     .filter((id: string | null): id is string => id !== null && !pinnedSet.keys.some((p) => p.key_id === id));
-  return { newer, retired, revoked, document: { keys, revoked: applied.map((key_id) => ({ key_id })) } };
+  const pqKeys = keys
+    .filter((k) => k.pq_public_key)
+    .map((k) => ({ key_id: k.key_id, pq_public_key: k.pq_public_key as string }));
+  return {
+    newer,
+    retired,
+    revoked,
+    document: {
+      keys: keys.map(({ pq_public_key: _pq, ...k }) => k),
+      revoked: applied.map((key_id) => ({ key_id })),
+      ...(pqKeys.length ? { pq_keys: pqKeys } : {}),
+    },
+  };
 }
 
 /** Service keys from `{"keys": [...]}` (the well-known document) or a bare list: the whole list. */
@@ -536,10 +596,16 @@ export function parseServiceKeys(doc: unknown): KeyDoc[] {
   if (!Array.isArray(keys))
     throw new Error('service keys must be {"keys": [...]} as served at /.well-known/signafaide-keys.json');
   for (const k of keys) {
-    const errs = keyEntryErrors(k);
+    const errs = keyEntryErrors(k, false, Array.isArray(doc));
     if (errs.length) throw new Error("keys: " + errs.join("; "));
   }
-  return keys;
+  if (Array.isArray(doc)) return keys;
+  // Spec 1.2: the ML-DSA-65 halves of hybrid keys, a sibling of `keys` (§5).
+  try {
+    return attachPqKeys(doc as { keys: KeyDoc[]; pq_keys?: unknown });
+  } catch (e) {
+    throw new Error(`keys: ${(e as Error).message}`);
+  }
 }
 
 /** The customer's agent-key manifest (§2.5); every entry's self-signature is checked. */
@@ -614,7 +680,10 @@ export function timestampHeights(pack: any): number[] {
 export interface PackOptions {
   trustEmbeddedKeys?: boolean;
   /** The customer's agent-key manifest entries (`--agent-keys`, §2.5). */
-  agentKeys?: AgentKeyEntry[] | { agent: string; key_id: string; public_key: string; valid_from: string }[] | null;
+  agentKeys?:
+    | AgentKeyEntry[]
+    | { agent: string; key_id: string; public_key: string; valid_from: string; pq_public_key?: string }[]
+    | null;
   trustEmbeddedAgentKeys?: boolean;
   /** The client's head file (`--head`). */
   heads?: SignedHeadDoc[] | null;
@@ -710,7 +779,7 @@ export function verifyPack(pack: any, serviceKeys: KeyDoc[] | null, opts: PackOp
     warnings.push(
       "service keys were taken from the pack itself (--trust-embedded-keys); this does not prove the service signed it",
     );
-    serviceKeys = pack.service_keys as KeyDoc[];
+    serviceKeys = attachPqKeys({ keys: pack.service_keys as KeyDoc[], pq_keys: pack.service_pq_keys ?? [] });
   }
   for (const [src, what] of [
     [serviceSrc, "service"],
@@ -723,21 +792,33 @@ export function verifyPack(pack: any, serviceKeys: KeyDoc[] | null, opts: PackOp
   }
   let agentKeys: KeyDoc[];
   let notIndependent = false;
+  const pqConflicts: string[] = [];
   if (opts.agentKeys && !byService) {
     // A retirement or revocation can only narrow the window: the earlier of the customer's signed
     // retirement (§2.5) and the service's record (§7) wins.
-    agentKeys = opts.agentKeys.map((e) => {
+    agentKeys = [];
+    for (const e of opts.agentKeys) {
       const held = (pack.agent_keys as KeyDoc[]).find(
         (k) => k.agent === e.agent && k.key_id === e.key_id && k.public_key === e.public_key,
       );
-      return {
+      // 1.2: a key is hybrid when either source gives its ML-DSA-65 half (a source can only make the
+      // rule stricter); two different halves for one key fail its records (check 3).
+      const mine = e.pq_public_key;
+      const theirs = held?.pq_public_key;
+      if (mine !== undefined && theirs !== undefined && mine !== theirs) {
+        pqConflicts.push(e.key_id);
+        continue;
+      }
+      const pq = mine ?? theirs;
+      agentKeys.push({
         agent: e.agent,
         key_id: e.key_id,
         public_key: e.public_key,
         valid_from: e.valid_from,
         valid_to: earliest((e as AgentKeyEntry).valid_to ?? null, held?.valid_to ?? null),
-      };
-    });
+        ...(pq !== undefined ? { pq_public_key: pq } : {}),
+      });
+    }
   } else {
     if (byService) {
       /* the service's own registry: said in the result line */
@@ -769,6 +850,7 @@ export function verifyPack(pack: any, serviceKeys: KeyDoc[] | null, opts: PackOp
     },
   );
   v.revoked = opts.revokedServiceKeys ?? [];
+  v.pqConflicts = pqConflicts;
   const report = new Report(
     v.run(pack.records, pack.anchors),
     pack.project,
@@ -789,6 +871,7 @@ export function verifyPack(pack: any, serviceKeys: KeyDoc[] | null, opts: PackOp
   report.telemetry = v.telemetry;
   report.toolChecks = v.toolChecks;
   report.rules = v.rules;
+  report.signatures = v.signatures();
   return report;
 }
 
@@ -863,7 +946,8 @@ function signedHeadError(sh: any): string {
 
 function packError(pack: any): string | null {
   if (!pack || typeof pack !== "object" || Array.isArray(pack)) return "the pack is not a JSON object";
-  if (pack.format !== "signafaide-pack/1") return `format is '${pack.format}', expected 'signafaide-pack/1'`;
+  if (pack.format !== PACK_FORMAT && pack.format !== PACK_FORMAT_2)
+    return `format is '${pack.format}', expected '${PACK_FORMAT}' or '${PACK_FORMAT_2}'`;
   const fields = [
     "format",
     "generated",
@@ -879,7 +963,14 @@ function packError(pack: any): string | null {
   ];
   for (const k of fields) if (!(k in pack)) return `missing field \`${k}\``;
   const extra = Object.keys(pack)
-    .filter((k) => !fields.includes(k) && k !== "project_name" && k !== "rule_sets" && k !== "local_rules")
+    .filter(
+      (k) =>
+        !fields.includes(k) &&
+        k !== "project_name" &&
+        k !== "rule_sets" &&
+        k !== "local_rules" &&
+        k !== "service_pq_keys",
+    )
     .sort();
   if (extra.length) return `unknown field \`${extra[0]}\``;
   for (const k of ["service_keys", "agent_keys", "heads", "records", "anchors"])
@@ -902,6 +993,16 @@ function packError(pack: any): string | null {
   for (const k of pack.agent_keys) {
     const e = keyEntryErrors(k, true);
     if (e.length) return e[0];
+  }
+  if ("service_pq_keys" in pack && (!Array.isArray(pack.service_pq_keys) || !pack.service_pq_keys.length))
+    return "`service_pq_keys` must be a list of entries when present";
+  const hybrid = "service_pq_keys" in pack || pack.agent_keys.some((k: any) => "pq_public_key" in k);
+  if (hybrid && pack.format === PACK_FORMAT)
+    return `a ${PACK_FORMAT} pack holds no ML-DSA-65 keys (${PACK_FORMAT_2} does)`;
+  try {
+    attachPqKeys({ keys: pack.service_keys, pq_keys: pack.service_pq_keys ?? [] });
+  } catch (e) {
+    return (e as Error).message;
   }
   const f = pack.filter;
   if (!exactKeys(f, ["agents", "from", "to"])) return "filter is {agents, from, to}";
@@ -951,7 +1052,13 @@ function active(key: KeyDoc, at: number | null): boolean {
 export function serviceKeysHash(keys: KeyDoc[], createdMs: number): string {
   const list = keys
     .filter((k) => ms(k.valid_from) !== null && (ms(k.valid_from) as number) <= createdMs)
-    .map((k) => ({ key_id: k.key_id, public_key: k.public_key, valid_from: k.valid_from as string }))
+    .map((k) => ({
+      key_id: k.key_id,
+      public_key: k.public_key,
+      valid_from: k.valid_from as string,
+      // 1.2: only for a hybrid key, so a classical key history hashes exactly as before.
+      ...(k.pq_public_key ? { pq_public_key: k.pq_public_key } : {}),
+    }))
     .sort((a, b) =>
       a.valid_from < b.valid_from
         ? -1
@@ -1077,10 +1184,38 @@ class Verifier {
   }
 
   private anyKey(domain: "head" | "anchor" | "export", h: string, sig: string, at: unknown): boolean {
+    return this.anyKeyKind(domain, h, sig, at) !== null;
+  }
+
+  /** The kind of the signature when a key active at `at` and not revoked verifies it, else null. */
+  private anyKeyKind(domain: "head" | "anchor" | "export", h: string, sig: string, at: unknown): SigKind | null {
     const t = ms(at);
-    return this.serviceKeys.some(
-      (k) => !this.revoked.includes(k.key_id) && active(k, t) && verifySig(k.public_key, domain, h, sig),
-    );
+    for (const k of this.serviceKeys) {
+      if (this.revoked.includes(k.key_id) || !active(k, t)) continue;
+      const kind = sigKind(k.public_key, domain, h, sig, k.pq_public_key ?? null);
+      if (kind) return kind;
+    }
+    return null;
+  }
+
+  // Spec 1.2: the kinds of verified signatures, for the report's `signatures`.
+  pqConflicts: string[] = [];
+  private clientKinds = new Map<any, SigKind>();
+  private batchKinds = new Map<string, SigKind>();
+  private exportKind: SigKind | null = null;
+
+  /** Per record, its client signature and its batch signature; and the export statement's. */
+  signatures(): Signatures {
+    const out: Signatures = { records_hybrid: 0, records_classical_only: 0, export: this.exportKind };
+    for (const { r } of this.recs) {
+      const client = this.clientKinds.get(r);
+      const rc = r.receipt;
+      const batch = rc && typeof rc === "object" ? this.batchKinds.get(`${rc.batch_hash}\n${rc.batch_sig}`) : undefined;
+      if (!client || !batch) continue;
+      if (client === "hybrid" && batch === "hybrid") out.records_hybrid++;
+      else out.records_classical_only++;
+    }
+    return out;
   }
 
   private chainOf = new Map<any, string>();
@@ -1111,6 +1246,8 @@ class Verifier {
     }
     if (shipped.length < recs.length) a[1].notes.push(`${recs.length - shipped.length} not yet shipped (no receipt)`);
 
+    for (const id of this.pqConflicts)
+      a[2].fail(`agent key ${id}`, "the agent keys and the pack give different ML-DSA-65 keys for it");
     for (const x of recs) {
       a[2].checked++;
       const err = this.clientSig(x);
@@ -1209,8 +1346,15 @@ class Verifier {
       if ((ms(server) as number) >= (ms(k.valid_to) as number))
         return `key ${k.key_id} was revoked at ${k.valid_to}, before the service received this record at ${server}`;
     }
-    if (!verifySig(k.public_key, r.draft === true && this.local ? "draft" : "record", h, r.sig))
-      return "signature does not verify";
+    const kind = sigKind(
+      k.public_key,
+      r.draft === true && this.local ? "draft" : "record",
+      h,
+      r.sig,
+      k.pq_public_key ?? null,
+    );
+    if (!kind) return "signature does not verify";
+    this.clientKinds.set(r, kind);
     return null;
   }
 
@@ -1363,7 +1507,9 @@ class Verifier {
       if (computed !== rc.batch_hash) acc.fail(item, `batch hashes to ${computed}, receipt says ${rc.batch_hash}`);
       try {
         const k = this.serviceKey(rc.service_key_id, rc.batch.server_time);
-        if (!verifySig(k.public_key, "batch", computed, rc.batch_sig)) throw new Error("signature does not verify");
+        const kind = sigKind(k.public_key, "batch", computed, rc.batch_sig, k.pq_public_key ?? null);
+        if (!kind) throw new Error("signature does not verify");
+        this.batchKinds.set(`${rc.batch_hash}\n${rc.batch_sig}`, kind);
       } catch (e) {
         acc.fail(item, `batch_sig: ${(e as Error).message}`);
       }
@@ -1400,7 +1546,7 @@ class Verifier {
       const gh = hashJson(g);
       try {
         const k = this.serviceKey(rc.service_key_id, g.server_time);
-        if (typeof sig !== "string" || !verifySig(k.public_key, "ruling", gh, sig))
+        if (typeof sig !== "string" || !verifySig(k.public_key, "ruling", gh, sig, k.pq_public_key ?? null))
           throw new Error("signature does not verify");
       } catch (e) {
         acc.fail(item, `ruling_sig: ${(e as Error).message}`);
@@ -1471,7 +1617,8 @@ class Verifier {
         seen.add(`${hh}\n${rc.head_sig}`);
         try {
           const k = this.serviceKey(rc.service_key_id, rc.head.server_time);
-          if (!verifySig(k.public_key, "head", hh, rc.head_sig)) throw new Error("signature does not verify");
+          if (!verifySig(k.public_key, "head", hh, rc.head_sig, k.pq_public_key ?? null))
+            throw new Error("signature does not verify");
         } catch (e) {
           acc.fail(item, `head_sig: ${(e as Error).message}`);
         }
@@ -1486,7 +1633,8 @@ class Verifier {
     if (!this.local) {
       try {
         const sh = hashJson(exportStatement(this.x.pack));
-        if (!this.anyKey("export", sh, this.x.exportSig ?? "", this.x.generated)) {
+        this.exportKind = this.anyKeyKind("export", sh, this.x.exportSig ?? "", this.x.generated);
+        if (!this.exportKind) {
           acc.fail(
             "export statement",
             "export_sig does not verify with any service key active at generated: the pack's filter, heads, generated time or records were changed after the service signed it",

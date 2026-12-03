@@ -42,7 +42,6 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from . import jcs
 from .crypto import SigningKey, b64url, b64url_decode
 from .records import (
-    AGENT_KEYS_FORMAT,
     AGENT_RE,
     ENVS,
     INSTANCE_START,
@@ -50,6 +49,7 @@ from .records import (
     instance_start_content,
     make_record,
     manifest_entry,
+    manifest_format,
     now,
     parse_time,
     record_hash,
@@ -77,6 +77,30 @@ def segment_bytes() -> int:
 def scope_of(bucket: str) -> str:
     """Which agent key a chain uses: live chains have their own key (§8), everything else the default."""
     return "live" if bucket.endswith("/live") else ""
+
+
+def key_file(agent: str, key: SigningKey, created: str) -> dict:
+    """An agent key file (§8): ``{agent, key_id, public_key, private_key, created}``, and for a
+    hybrid key (1.2, every key made from then on) also ``pq_public_key`` and ``pq_private_key``
+    (the ML-DSA-65 public key and its 32-byte seed, base64url)."""
+    doc = {
+        "agent": agent,
+        "key_id": key.key_id,
+        "public_key": b64url(key.public_key),
+        "private_key": b64url(key.seed()),
+        "created": created,
+    }
+    pq_seed = key.pq_seed()
+    if pq_seed is not None and key.pq_public_key is not None:
+        doc["pq_public_key"] = b64url(key.pq_public_key)
+        doc["pq_private_key"] = b64url(pq_seed)
+    return doc
+
+
+def key_from_file(doc: dict) -> SigningKey:
+    """The signing key of a key file: classical (Ed25519 only, a key made before 1.2) or hybrid."""
+    pq = doc.get("pq_private_key")
+    return SigningKey(b64url_decode(doc["private_key"]), b64url_decode(pq) if isinstance(pq, str) else None)
 
 
 def agent_key_env_name(agent: str, scope: str = "") -> str:
@@ -197,7 +221,11 @@ class State:
             raise StateError(
                 f'the key given for agent {agent} must be the agent\'s key file: {{"agent", "private_key", "created", ...}}'
             )
-        return {"private_key": doc["private_key"], "created": doc["created"]}
+        out = {"private_key": doc["private_key"], "created": doc["created"]}
+        # A hybrid key (1.2) carries its ML-DSA-65 seed too.
+        if isinstance(doc.get("pq_private_key"), str):
+            out["pq_private_key"] = doc["pq_private_key"]
+        return out
 
     def chain_path(self, chain: str) -> Path:
         return self.home / "chain" / f"{chain}.jsonl"
@@ -470,7 +498,7 @@ class State:
             try:
                 doc = json.loads(p.read_text())
                 if doc.get("agent") == agent:
-                    out.append((SigningKey(b64url_decode(doc["private_key"])), doc["created"]))
+                    out.append((key_from_file(doc), doc["created"]))
             except (OSError, ValueError, KeyError, TypeError):
                 raise StateError(f"{p} is not a valid signafaide key file; restore it from backup") from None
         return sorted(out, key=lambda x: x[1], reverse=True)
@@ -534,6 +562,7 @@ class State:
                             "public_key": b64url(k.public_key),
                             "created": self.key_created(agent, scope),
                             "retired": None,
+                            **({"pq_public_key": b64url(k.pq_public_key)} if k.pq_public_key else {}),
                         }
                     )
                 for rk, created in self.retired_keys(agent, scope):
@@ -547,6 +576,7 @@ class State:
                             "public_key": b64url(rk.public_key),
                             "created": created,
                             "retired": self.retired_at(agent, rk.key_id, scope),
+                            **({"pq_public_key": b64url(rk.pq_public_key)} if rk.pq_public_key else {}),
                         }
                     )
         return out
@@ -565,7 +595,7 @@ class State:
                     if rk.key_id not in seen:
                         seen.add(rk.key_id)
                         keys.append(manifest_entry(agent, rk, created, self.retired_at(agent, rk.key_id, scope)))
-        return {"format": AGENT_KEYS_FORMAT, "keys": keys}
+        return {"format": manifest_format(keys), "keys": keys}
 
     def load_key(
         self, agent: str, create: bool = True, scope: str = "", created_at: Optional[str] = None
@@ -575,7 +605,7 @@ class State:
         given = self.provided_key(agent, scope)
         if given:
             try:
-                return SigningKey(b64url_decode(given["private_key"]))
+                return key_from_file(given)
             except (ValueError, TypeError) as e:
                 raise StateError(
                     f"the key given for agent {agent} ({agent_key_env_name(agent, scope)}) is not a valid key ({e})"
@@ -588,13 +618,7 @@ class State:
             key = SigningKey.generate()
             t = now()
             created = created_at if created_at and _valid_time(created_at) and created_at < t else t
-            doc = {
-                "agent": agent,
-                "key_id": key.key_id,
-                "public_key": b64url(key.public_key),
-                "private_key": b64url(key.seed()),
-                "created": created,
-            }
+            doc = key_file(agent, key, created)
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 made = create_once(path, jcs.dumps(doc) + "\n")
@@ -604,7 +628,7 @@ class State:
             return key if made else self.load_key(agent, create=False, scope=scope)
         try:
             doc = json.loads(path.read_text())
-            return SigningKey(b64url_decode(doc["private_key"]))
+            return key_from_file(doc)
         except (ValueError, KeyError, TypeError) as e:
             raise StateError(f"{path} is not a valid signafaide key file ({e}); restore it from backup") from None
 
@@ -615,13 +639,7 @@ class State:
         if not AGENT_RE.match(agent):
             raise StateError(f"agent {agent!r} is invalid")
         key = SigningKey.generate()
-        return key, {
-            "agent": agent,
-            "key_id": key.key_id,
-            "public_key": b64url(key.public_key),
-            "private_key": b64url(key.seed()),
-            "created": now(),
-        }
+        return key, key_file(agent, key, now())
 
     def save_key_file(self, doc: dict, scope: str = "") -> Path:
         """Write a key file made by ``new_key_file`` as the agent's key (mode 0600); never replaces one."""

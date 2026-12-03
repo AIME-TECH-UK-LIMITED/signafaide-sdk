@@ -356,6 +356,8 @@ def _doc_of(k):
         "public_key": b64url(k.public_key),
         "valid_from": "2020-01-01T00:00:00.000Z",
         "valid_to": None,
+        # A hybrid key (1.2): the fake witness serves its ML-DSA-65 half in `pq_keys`.
+        **({"pq_public_key": b64url(k.pq_public_key)} if k.pq_public_key else {}),
     }
 
 
@@ -580,7 +582,7 @@ def test_a_hostile_witness_changing_revoked_ids_reads_keys_every_10_minutes(onli
         reads.append(1)
         ids = [{"key_id": format(n[0] + i, "016x")} for i in range(70)]
         n[0] += 70
-        return {"keys": [service.key_doc], "revoked": ids}
+        return service.keys_document(revoked=ids)
 
     monkeypatch.setattr(Client, "service_keys", hostile)
     real_fp = Client.fingerprints
@@ -740,7 +742,7 @@ def test_key_list_reads_one_at_a_time_bounded_future_times_other_releases_every_
         calls.append(1)
         if len(calls) == 1:
             gate.wait(5)
-        return answers.pop(0) if answers else {"keys": [service.key_doc]}
+        return answers.pop(0) if answers else service.keys_document()
 
     monkeypatch.setattr(Client, "service_keys", served)
     th = threading.Thread(target=online.checks.fresh_keys, args=("force",))

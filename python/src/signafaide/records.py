@@ -16,6 +16,8 @@ from .crypto import (
     hash_json,
     key_id,
     new_salt,
+    sig_shape_ok,
+    valid_pq_public_key,
     verify_sig,
 )
 from .jcs import assert_portable_numbers
@@ -27,6 +29,8 @@ DRAFT_FIELDS = ("v", "kind", "agent", "seq", "prev", "time", "name", "content_ha
 ENVS = ("test", "live")
 API_KEY_RE = re.compile(r"\Asfa_(test|live)_[0-9A-Za-z]{32}\Z")
 AGENT_KEYS_FORMAT = "signafaide-agent-keys/1"
+#: The manifest format when any key in it is hybrid (spec 1.2); readers take both.
+AGENT_KEYS_FORMAT_2 = "signafaide-agent-keys/2"
 #: A record's time may be at most this far after its batch's server_time (§2.2).
 MAX_CLOCK_SKEW_MS = 300_000
 AGENT_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
@@ -241,11 +245,10 @@ def record_errors(rec: Any) -> list:
         errs.append("disclosed_salt must be 32 lowercase hex")
     if not isinstance(rec.get("key_id"), str) or not KEY_ID_RE.match(rec["key_id"]):
         errs.append("key_id must be 16 lowercase hex")
-    try:
-        if len(b64url_decode(rec.get("sig"))) != 64:
-            raise ValueError
-    except (ValueError, TypeError):
-        errs.append("sig must be a base64url Ed25519 signature")
+    if not sig_shape_ok(rec.get("sig")):
+        errs.append(
+            "sig must be a base64url Ed25519 signature, or one and a base64url ML-DSA-65 signature joined by '.'"
+        )
     if "content" in rec and not isinstance(rec["content"], dict):
         errs.append("content must be a JSON object")
     if "salt" in rec and not (isinstance(rec["salt"], str) and SALT_RE.match(rec["salt"])):
@@ -378,11 +381,10 @@ def draft_errors(rec: Any) -> list:
         errs.append("draft must be true")
     if not isinstance(rec.get("key_id"), str) or not KEY_ID_RE.match(rec["key_id"]):
         errs.append("key_id must be 16 lowercase hex (an unsigned draft from an older SDK cannot be verified)")
-    try:
-        if len(b64url_decode(rec.get("sig"))) != 64:
-            raise ValueError
-    except (ValueError, TypeError):
-        errs.append("sig must be a base64url Ed25519 signature")
+    if not sig_shape_ok(rec.get("sig")):
+        errs.append(
+            "sig must be a base64url Ed25519 signature, or one and a base64url ML-DSA-65 signature joined by '.'"
+        )
     if "content" in rec and not isinstance(rec["content"], dict):
         errs.append("content must be a JSON object")
     if "salt" in rec and not (isinstance(rec["salt"], str) and SALT_RE.match(rec["salt"])):
@@ -466,9 +468,16 @@ def sign_draft(
 # --- keys (§2.4, §2.5) ------------------------------------------------------------
 
 
-def key_entry_errors(k: Any, agent: bool = False) -> list:
-    """A service key (§5) or, with ``agent``, a pack's agent key: exact fields, valid times."""
+def key_entry_errors(k: Any, agent: bool = False, pq_ok: bool = False) -> list:
+    """A service key (§5) or, with ``agent``, a pack's agent key: exact fields, valid times. A pack's
+    agent key may hold ``pq_public_key`` (1.2, a hybrid key); a service key entry in a keys document
+    never does (its ML-DSA-65 half is in ``pq_keys``), except in a key list this SDK already read
+    (``pq_ok``)."""
     fields = {"key_id", "public_key", "valid_from", "valid_to"} | ({"agent"} if agent else set())
+    if isinstance(k, dict) and (agent or pq_ok) and "pq_public_key" in k:
+        if not valid_pq_public_key(k["pq_public_key"]):
+            return [f"key {k.get('key_id')}: pq_public_key is not an ML-DSA-65 public key"]
+        k = {f: v for f, v in k.items() if f != "pq_public_key"}
     if not isinstance(k, dict) or set(k) != fields:
         return ["key fields are " + ", ".join(sorted(fields))]
     if not all(isinstance(k[f], str) for f in fields - {"valid_to"}):
@@ -480,12 +489,20 @@ def key_entry_errors(k: Any, agent: bool = False) -> list:
     return []
 
 
-def registration(project: str, env: str, agent: str, public_key: str, valid_from: str) -> dict:
-    return {"project": project, "env": env, "agent": agent, "public_key": public_key, "valid_from": valid_from}
+def registration(
+    project: str, env: str, agent: str, public_key: str, valid_from: str, pq_public_key: Optional[str] = None
+) -> dict:
+    """A §2.4 registration; ``pq_public_key`` (1.2) only for a hybrid key, so a classical key's
+    registration hashes exactly as before."""
+    reg = {"project": project, "env": env, "agent": agent, "public_key": public_key, "valid_from": valid_from}
+    if pq_public_key is not None:
+        reg["pq_public_key"] = pq_public_key
+    return reg
 
 
 def manifest_entry(agent: str, key: SigningKey, valid_from: str, valid_to: Optional[str] = None) -> dict:
-    """A self-signed agent-key manifest entry (§2.5); ``valid_to`` is when a retired key was retired."""
+    """A self-signed agent-key manifest entry (§2.5); ``valid_to`` is when a retired key was retired.
+    A hybrid key's entry also holds ``pq_public_key``, covered by its self-signature (1.2)."""
     e = {
         "agent": agent,
         "key_id": key.key_id,
@@ -493,23 +510,35 @@ def manifest_entry(agent: str, key: SigningKey, valid_from: str, valid_to: Optio
         "valid_from": valid_from,
         "valid_to": valid_to,
     }
+    if key.pq_public_key is not None:
+        e["pq_public_key"] = b64url(key.pq_public_key)
     return {**e, "sig": key.sign("agent_key", hash_json(e))}
+
+
+def manifest_format(entries: list) -> str:
+    """``signafaide-agent-keys/2`` when any entry is hybrid, else ``/1`` (written as before 1.2)."""
+    return AGENT_KEYS_FORMAT_2 if any("pq_public_key" in e for e in entries) else AGENT_KEYS_FORMAT
 
 
 def manifest_errors(doc: Any) -> list:
     """Problems with an agent-key manifest (§2.5), self-signatures included."""
     if not isinstance(doc, dict) or set(doc) != {"format", "keys"} or not isinstance(doc["keys"], list):
         return ['agent keys must be {"format": "signafaide-agent-keys/1", "keys": [...]}']
-    if doc["format"] != AGENT_KEYS_FORMAT:
-        return [f"format is '{doc['format']}', expected '{AGENT_KEYS_FORMAT}'"]
+    if doc["format"] not in (AGENT_KEYS_FORMAT, AGENT_KEYS_FORMAT_2):
+        return [f"format is '{doc['format']}', expected '{AGENT_KEYS_FORMAT}' or '{AGENT_KEYS_FORMAT_2}'"]
+    base = {"agent", "key_id", "public_key", "valid_from", "valid_to", "sig"}
     for e in doc["keys"]:
         if (
             not isinstance(e, dict)
-            or set(e) != {"agent", "key_id", "public_key", "valid_from", "valid_to", "sig"}
+            or not (set(e) == base or set(e) == base | {"pq_public_key"})
             or not all(isinstance(v, str) for k, v in e.items() if k != "valid_to")
             or not (e["valid_to"] is None or isinstance(e["valid_to"], str))
         ):
-            return ["each agent key is {agent, key_id, public_key, valid_from, valid_to, sig}"]
+            return ["each agent key is {agent, key_id, public_key, valid_from, valid_to, sig, pq_public_key?}"]
+        if "pq_public_key" in e and doc["format"] == AGENT_KEYS_FORMAT:
+            return [f"a '{AGENT_KEYS_FORMAT}' manifest holds no ML-DSA-65 keys ('{AGENT_KEYS_FORMAT_2}' does)"]
+        if "pq_public_key" in e and not valid_pq_public_key(e["pq_public_key"]):
+            return [f"key {e['key_id']}: pq_public_key is not an ML-DSA-65 public key"]
         if not AGENT_RE.match(e["agent"]):
             return [f"agent {e['agent']} is not a valid agent name"]
         try:
@@ -521,8 +550,10 @@ def manifest_errors(doc: Any) -> list:
             return [f"key {e['key_id']}: valid_from is not a time"]
         if e["valid_to"] is not None and not _valid_time(e["valid_to"]):
             return [f"key {e['key_id']}: valid_to is not null or a time"]
-        signed = {k: e[k] for k in ("agent", "key_id", "public_key", "valid_from", "valid_to")}
-        if not verify_sig(e["public_key"], "agent_key", hash_json(signed), e["sig"]):
+        signed = {
+            k: e[k] for k in ("agent", "key_id", "public_key", "valid_from", "valid_to", "pq_public_key") if k in e
+        }
+        if not verify_sig(e["public_key"], "agent_key", hash_json(signed), e["sig"], e.get("pq_public_key")):
             return [f"the self-signature of key {e['key_id']} for {e['agent']} does not verify"]
     return []
 

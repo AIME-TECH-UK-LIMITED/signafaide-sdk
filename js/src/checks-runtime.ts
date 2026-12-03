@@ -1113,12 +1113,13 @@ export class ChecksState {
     this.editKeysEntry((x) => {
       let keys = this.pinned() ? [...DEFAULT_SERVICE_KEYS] : x.keys;
       if (!this.pinned()) {
-        const merged = keys.map(
-          (k) => set.keys.find((n) => n.key_id === k.key_id && n.public_key === k.public_key) ?? k,
-        );
+        // A key held is the same key there when both halves match (1.2: the ML-DSA-65 half too).
+        const same = (n: C.ServiceKey, k: C.ServiceKey) =>
+          n.public_key === k.public_key && n.pq_public_key === k.pq_public_key;
+        const merged = keys.map((k) => set.keys.find((n) => n.key_id === k.key_id && same(n, k)) ?? k);
         for (const n of set.keys) if (!merged.some((k) => k.key_id === n.key_id)) merged.push(n);
         if (keys.some((k) => !set.keys.some((n) => n.key_id === k.key_id))) refused = "drop a key held";
-        else if (keys.some((k) => set.keys.some((n) => n.key_id === k.key_id && n.public_key !== k.public_key)))
+        else if (keys.some((k) => set.keys.some((n) => n.key_id === k.key_id && !same(n, k))))
           refused = "change a key held";
         else if (merged.length > MAX_WITNESS_KEYS) refused = `name more than ${MAX_WITNESS_KEYS} keys`;
         if (!refused) keys = merged;

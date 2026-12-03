@@ -27,16 +27,51 @@ const err = (status: number, code: string, message: string, extra: object = {}):
   { error: { code, message, docs: `https://docs.example/errors#${code}`, ...extra } },
 ];
 
+/** The `pq_keys` of key entries that carry `pq_public_key` (a keys document's or a pack's, 1.2). */
+function pqKeysOf(keys: { key_id: string; pq_public_key?: string }[]) {
+  return keys
+    .filter((k) => k.pq_public_key)
+    .map((k) => ({ key_id: k.key_id, pq_public_key: k.pq_public_key as string }));
+}
+
+/** Key entries as a keys document lists them, without `pq_public_key` (§5). */
+function stripPq<T extends { pq_public_key?: string }>(keys: T[]): Omit<T, "pq_public_key">[] {
+  return keys.map(({ pq_public_key: _pq, ...k }) => k);
+}
+
 export class FakeService {
+  /** A 1.2 witness: its key is hybrid (Ed25519 and ML-DSA-65); the keys document lists the ML-DSA-65
+   * half in `pq_keys` (§5). An entry here may carry `pq_public_key`; it is split out when served. */
   key = SigningKey.generate((n) => crypto.getRandomValues(new Uint8Array(n)));
-  keyDoc: { key_id: string; public_key: string; valid_from: string; valid_to: string | null } = {
-    key_id: this.key.keyId,
-    public_key: b64url(this.key.publicKey),
-    valid_from: "2020-01-01T00:00:00.000Z",
-    valid_to: null,
-  };
+  keyDoc: { key_id: string; public_key: string; valid_from: string; valid_to: string | null; pq_public_key?: string } =
+    {
+      key_id: this.key.keyId,
+      public_key: b64url(this.key.publicKey),
+      valid_from: "2020-01-01T00:00:00.000Z",
+      valid_to: null,
+      pq_public_key: b64url(this.key.pqPublicKey!),
+    };
   /** More keys served after `keyDoc` (a rotation in progress). */
-  extraKeys: { key_id: string; public_key: string; valid_from: string; valid_to: string | null }[] = [];
+  extraKeys: {
+    key_id: string;
+    public_key: string;
+    valid_from: string;
+    valid_to: string | null;
+    pq_public_key?: string;
+  }[] = [];
+  /** The keys document (§5) of these entries (default: the key the witness signs with), each hybrid
+   * key's ML-DSA-65 half in `pq_keys` (1.2). */
+  keysDocument(
+    entries: { key_id: string; public_key: string; pq_public_key?: string }[] = [this.keyDoc],
+    revoked: unknown = undefined,
+  ): any {
+    const pq = pqKeysOf(entries);
+    return {
+      keys: stripPq(entries),
+      ...(revoked === undefined ? {} : { revoked }),
+      ...(pq.length ? { pq_keys: pq } : {}),
+    };
+  }
   /** The served `revoked` list (§5), when set. */
   revoked: unknown = undefined;
   /** A client behind this seq gets the snapshot with `reset` (§11.2: a key switch or revocation). */
@@ -161,10 +196,7 @@ export class FakeService {
   private route(method: string, path: string, q: Record<string, string>, body: any, auth?: string): Reply {
     this.calls.push(`${method} ${path}`);
     if (method === "GET" && path === "/.well-known/signafaide-keys.json")
-      return [
-        200,
-        { keys: [this.keyDoc, ...this.extraKeys], ...(this.revoked === undefined ? {} : { revoked: this.revoked }) },
-      ];
+      return [200, this.keysDocument([this.keyDoc, ...this.extraKeys], this.revoked)];
     if (method === "POST" && path === "/v1/sandbox") {
       const key = "sfa_test_" + String(++this.n).padStart(32, "0");
       const prj = this.addProject(key, "test");
@@ -358,8 +390,9 @@ export class FakeService {
           "invalid_record",
           `valid_from ${body.valid_from} is ahead of the service clock (${now()}): the client's clock is ahead.`,
         );
-      const h = hashJson(registration(prj.project, prj.env, body.name, body.public_key, body.valid_from ?? ""));
-      if (!verifySig(body.public_key, "register", h, body.proof ?? ""))
+      const pq: string | null = body.pq_public_key ?? null;
+      const h = hashJson(registration(prj.project, prj.env, body.name, body.public_key, body.valid_from ?? "", pq));
+      if (!verifySig(body.public_key, "register", h, body.proof ?? "", pq))
         return err(
           400,
           "bad_signature",
@@ -369,7 +402,7 @@ export class FakeService {
       const active = [...keys.values()].filter((k: any) => k.valid_to === null && k.key_id !== kid);
       if (active.length && !keys.has(kid)) {
         const by = active.find((k: any) => k.key_id === body.rotation?.key_id);
-        if (!by || !verifySig(by.public_key, "rotate", h, body.rotation.sig))
+        if (!by || !verifySig(by.public_key, "rotate", h, body.rotation.sig, by.pq_public_key ?? null))
           return err(
             400,
             "bad_signature",
@@ -390,6 +423,7 @@ export class FakeService {
           public_key: body.public_key,
           valid_from: body.valid_from,
           valid_to: null,
+          ...(pq !== null ? { pq_public_key: pq } : {}),
         });
       const retired = [...keys.values()]
         .filter((k: any) => k.valid_to !== null)
@@ -487,7 +521,7 @@ export class FakeService {
           "bad_signature",
           `time ${env.time} is before key ${r.key_id} was made (valid from ${key.valid_from}).`,
         );
-      if (!verifySig(key.public_key, "record", h, r.sig))
+      if (!verifySig(key.public_key, "record", h, r.sig, key.pq_public_key ?? null))
         return err(400, "bad_signature", "The record signature does not verify.");
       if (
         (r.content === undefined) !== (r.salt === undefined) ||
@@ -774,13 +808,18 @@ export class FakeService {
       .sort((a: any, b: any) => a.envelope.agent.localeCompare(b.envelope.agent) || a.envelope.seq - b.envelope.seq);
     // Heads of the agents with records in the pack only (§7).
     const agents = new Set<string>(recs.map((r: any) => r.envelope.agent));
+    const agentKeys = [...agents].flatMap((a) => [...(prj.agents.get(a)?.values() ?? [])]);
+    const servicePq = pqKeysOf([this.keyDoc]);
+    // A pack with any ML-DSA-65 key is signafaide-pack/2 (1.2).
+    const hybrid = servicePq.length > 0 || agentKeys.some((k: any) => "pq_public_key" in k);
     return this.signExport({
-      format: "signafaide-pack/1",
+      format: hybrid ? "signafaide-pack/2" : "signafaide-pack/1",
       generated: now(),
       project: prj.project,
       env: prj.env,
-      service_keys: [this.keyDoc],
-      agent_keys: [...agents].flatMap((a) => [...(prj.agents.get(a)?.values() ?? [])]),
+      service_keys: stripPq([this.keyDoc]),
+      ...(servicePq.length ? { service_pq_keys: servicePq } : {}),
+      agent_keys: agentKeys,
       filter: { agents: agent ? [agent] : null, from: from ?? null, to: to ?? null },
       heads: [...agents].filter((a) => prj.heads.has(a)).map((a) => prj.heads.get(a)),
       records: recs,

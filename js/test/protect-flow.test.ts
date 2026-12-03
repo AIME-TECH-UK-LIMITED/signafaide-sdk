@@ -380,7 +380,7 @@ describe("protect, then the first blocked payout", () => {
     const dir = path.join(ctx.root, "proof", "approve_payout");
     expect(fs.readdirSync(dir).sort()).toEqual(["agent-keys.json", "content.jsonl", "head.json", "pack.json"]);
     const r = await verify(path.join(dir, "pack.json"), {
-      keys: { keys: [ctx.service.keyDoc] },
+      keys: ctx.service.keysDocument(),
       agentKeys: path.join(dir, "agent-keys.json"),
       head: path.join(dir, "head.json"),
       content: path.join(dir, "content.jsonl"),

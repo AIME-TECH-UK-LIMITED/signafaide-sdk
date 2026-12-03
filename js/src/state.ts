@@ -30,7 +30,7 @@ import * as path from "node:path";
 import { SigningKey, b64url, b64urlDecode } from "./crypto.js";
 import { canonicalize } from "./jcs.js";
 import {
-  AGENT_KEYS_FORMAT,
+  manifestFormat,
   AGENT_RE,
   INSTANCE_START,
   instanceStartContent,
@@ -60,6 +60,41 @@ export const agentKeyEnvName = (agent: string, scope: KeyScope = ""): string =>
 export interface ProvidedKey {
   private_key: string;
   created: string;
+  /** The ML-DSA-65 seed of a hybrid key (spec 1.2). */
+  pq_private_key?: string;
+}
+
+/** An agent key file (§8): `{agent, key_id, public_key, private_key, created}`, and for a hybrid key
+ * (1.2, every key made from then on) also `pq_public_key` and `pq_private_key` (the ML-DSA-65 public
+ * key and its 32-byte seed, base64url). */
+export type KeyFile = {
+  agent: string;
+  key_id: string;
+  public_key: string;
+  private_key: string;
+  created: string;
+  pq_public_key?: string;
+  pq_private_key?: string;
+};
+
+export function keyFile(agent: string, key: SigningKey, created: string): KeyFile {
+  const pqSeed = key.pqSeed();
+  return {
+    agent,
+    key_id: key.keyId,
+    public_key: b64url(key.publicKey),
+    private_key: b64url(key.seed()),
+    created,
+    ...(pqSeed && key.pqPublicKey ? { pq_public_key: b64url(key.pqPublicKey), pq_private_key: b64url(pqSeed) } : {}),
+  };
+}
+
+/** The signing key of a key file: classical (Ed25519 only, a key made before 1.2) or hybrid. */
+export function keyFromFile(doc: { private_key: string; pq_private_key?: unknown }): SigningKey {
+  return new SigningKey(
+    b64urlDecode(doc.private_key),
+    typeof doc.pq_private_key === "string" ? b64urlDecode(doc.pq_private_key) : null,
+  );
 }
 /** Returns an agent's key from a secret store, or undefined to use the key file. */
 export type KeyProvider = (agent: string, scope: KeyScope) => ProvidedKey | string | undefined;
@@ -247,7 +282,11 @@ export class State {
         `the key given for agent ${agent} must be the agent's key file: {"agent", "private_key", "created", ...}`,
       );
     }
-    return { private_key: doc.private_key, created: doc.created };
+    return {
+      private_key: doc.private_key,
+      created: doc.created,
+      ...(typeof doc.pq_private_key === "string" ? { pq_private_key: doc.pq_private_key } : {}),
+    };
   }
 
   chainPath(chain: string): string {
@@ -555,7 +594,7 @@ export class State {
       if (!f.startsWith(agent + ".") || !f.endsWith(".key") || f.split(".").length !== 3) continue;
       try {
         const doc = JSON.parse(fs.readFileSync(path.join(this.retiredDir(scope), f), "utf8"));
-        if (doc.agent === agent) out.push([new SigningKey(b64urlDecode(doc.private_key)), doc.created]);
+        if (doc.agent === agent) out.push([keyFromFile(doc), doc.created]);
       } catch {
         throw new StateError(
           `${path.join(this.retiredDir(scope), f)} is not a valid signafaide key file; restore it from backup`,
@@ -609,22 +648,10 @@ export class State {
   /** A new agent key file `{agent, key_id, public_key, private_key, created}` (§8), not
    * written anywhere: `keys create` registers it and prints it for a secret store, or saves it
    * as the agent's key file with `saveKeyFile`. */
-  newKeyFile(agent: string): {
-    key: SigningKey;
-    doc: { agent: string; key_id: string; public_key: string; private_key: string; created: string };
-  } {
+  newKeyFile(agent: string): { key: SigningKey; doc: KeyFile } {
     if (!AGENT_RE.test(agent)) throw new StateError(`agent "${agent}" is invalid`);
     const key = SigningKey.generate((n) => new Uint8Array(randomBytes(n)));
-    return {
-      key,
-      doc: {
-        agent,
-        key_id: key.keyId,
-        public_key: b64url(key.publicKey),
-        private_key: b64url(key.seed()),
-        created: now(),
-      },
-    };
+    return { key, doc: keyFile(agent, key, now()) };
   }
 
   /** Write a key file made by `newKeyFile` as the agent's key (mode 0600); never replaces one. */
@@ -647,8 +674,22 @@ export class State {
 
   /** Every current and retired agent key: `{agent, key_id, public_key, created, retired}`
    * (`retired`: when the service retired it, or null). */
-  agentPublicKeys(): { agent: string; key_id: string; public_key: string; created: string; retired: string | null }[] {
-    const out: { agent: string; key_id: string; public_key: string; created: string; retired: string | null }[] = [];
+  agentPublicKeys(): {
+    agent: string;
+    key_id: string;
+    public_key: string;
+    created: string;
+    retired: string | null;
+    pq_public_key?: string;
+  }[] {
+    const out: {
+      agent: string;
+      key_id: string;
+      public_key: string;
+      created: string;
+      retired: string | null;
+      pq_public_key?: string;
+    }[] = [];
     const seen = new Set<string>();
     for (const agent of this.agents()) {
       for (const scope of ["", "live"] as KeyScope[]) {
@@ -661,6 +702,7 @@ export class State {
             public_key: b64url(k.publicKey),
             created: this.keyCreated(agent, scope) ?? now(),
             retired: null,
+            ...(k.pqPublicKey ? { pq_public_key: b64url(k.pqPublicKey) } : {}),
           });
         }
         for (const [rk, created] of this.retiredKeys(agent, scope)) {
@@ -672,6 +714,7 @@ export class State {
             public_key: b64url(rk.publicKey),
             created,
             retired: this.retiredAt(agent, rk.keyId, scope),
+            ...(rk.pqPublicKey ? { pq_public_key: b64url(rk.pqPublicKey) } : {}),
           });
         }
       }
@@ -698,7 +741,7 @@ export class State {
         }
       }
     }
-    return { format: AGENT_KEYS_FORMAT, keys };
+    return { format: manifestFormat(keys), keys };
   }
 
   loadKey(agent: string, create?: true, scope?: KeyScope, createdAt?: string): SigningKey;
@@ -709,7 +752,7 @@ export class State {
     const given = this.providedKey(agent, scope);
     if (given) {
       try {
-        return new SigningKey(b64urlDecode(given.private_key));
+        return keyFromFile(given);
       } catch (e) {
         throw new StateError(
           `the key given for agent ${agent} (${agentKeyEnvName(agent, scope)}) is not a valid key (${(e as Error).message})`,
@@ -722,13 +765,7 @@ export class State {
       this.ensure();
       const key = SigningKey.generate((n) => new Uint8Array(randomBytes(n)));
       const t = now();
-      const doc = {
-        agent,
-        key_id: key.keyId,
-        public_key: b64url(key.publicKey),
-        private_key: b64url(key.seed()),
-        created: createdAt && validTime(createdAt) && createdAt < t ? createdAt : t,
-      };
+      const doc = keyFile(agent, key, createdAt && validTime(createdAt) && createdAt < t ? createdAt : t);
       let made: boolean;
       try {
         fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -740,7 +777,7 @@ export class State {
       return made ? key : this.loadKey(agent, false, scope);
     }
     try {
-      return new SigningKey(b64urlDecode(JSON.parse(fs.readFileSync(p, "utf8")).private_key));
+      return keyFromFile(JSON.parse(fs.readFileSync(p, "utf8")));
     } catch (e) {
       throw new StateError(`${p} is not a valid signafaide key file (${(e as Error).message}); restore it from backup`);
     }

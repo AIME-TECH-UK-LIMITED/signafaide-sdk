@@ -168,7 +168,7 @@ def test_status_flush_verify_export(cli, project, service, tmp_path):
     assert code == 0 and json.loads(out)["result"] == "PASS"
 
     keys = tmp_path / "keys.json"
-    keys.write_text(json.dumps({"keys": [service.key_doc]}))
+    keys.write_text(json.dumps(service.keys_document()))
     data = json.loads(pack.read_text())
     data["records"][0]["envelope"]["name"] = "other"
     pack.write_text(json.dumps(data))
@@ -273,7 +273,7 @@ def test_keys_export_then_pack_verify_with_agent_keys_and_head(cli, project, ser
     assert code == 0
     head = project / ".signafaide" / "head.json"
     keys = tmp_path / "keys.json"
-    keys.write_text(json.dumps({"keys": [service.key_doc]}))
+    keys.write_text(json.dumps(service.keys_document()))
     code, out, err = cli(
         "verify",
         str(tmp_path / "pack.json"),

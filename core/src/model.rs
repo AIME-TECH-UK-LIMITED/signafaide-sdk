@@ -384,6 +384,49 @@ pub struct KeyEntry {
     pub valid_from: String,
     #[serde(deserialize_with = "required")]
     pub valid_to: Option<String>,
+    /// The ML-DSA-65 half of a hybrid service key (§5, 1.2). Never read or written in a key entry
+    /// itself (an entry never gains fields, §5): it comes from the document's `pq_keys` (or a pack's
+    /// `service_pq_keys`), attached with `attach_pq_keys`.
+    #[serde(skip)]
+    pub pq_public_key: Option<String>,
+}
+
+/// One entry of a keys document's `pq_keys` (§5, 1.2): the ML-DSA-65 public key of the hybrid
+/// service key `key_id`, listed with that key from its first listing and never changed.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PqKey {
+    pub key_id: String,
+    pub pq_public_key: String,
+}
+
+/// Attach `pq_keys` to the service keys they name. Each names a key of `keys`, once, and holds a
+/// well-formed ML-DSA-65 public key; otherwise the document is malformed.
+pub fn attach_pq_keys(keys: &mut [KeyEntry], pq_keys: &[PqKey]) -> Result<()> {
+    for p in pq_keys {
+        crate::sign::parse_pq_public_key(&p.pq_public_key)
+            .map_err(|e| Error::new(format!("pq key {}: {e}", p.key_id)))?;
+        let Some(k) = keys.iter_mut().find(|k| k.key_id == p.key_id) else {
+            bail!("pq key {} names no service key", p.key_id);
+        };
+        if k.pq_public_key.is_some() {
+            bail!("pq key {} is listed twice", p.key_id);
+        }
+        k.pq_public_key = Some(p.pq_public_key.clone());
+    }
+    Ok(())
+}
+
+/// The `pq_keys` of a key list, in key order (empty when every key is classical).
+pub fn pq_keys_of(keys: &[KeyEntry]) -> Vec<PqKey> {
+    keys.iter()
+        .filter_map(|k| {
+            k.pq_public_key.as_ref().map(|p| PqKey {
+                key_id: k.key_id.clone(),
+                pq_public_key: p.clone(),
+            })
+        })
+        .collect()
 }
 
 impl KeyEntry {
@@ -408,6 +451,9 @@ struct KeyCommit<'a> {
     key_id: &'a str,
     public_key: &'a str,
     valid_from: &'a str,
+    /// Only for a hybrid key (1.2), so a classical key history hashes exactly as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pq_public_key: Option<&'a str>,
 }
 
 /// `keys_hash` (§4): sha256(JCS(list)) over the service keys whose `valid_from` is at or
@@ -421,6 +467,7 @@ pub fn service_keys_hash(keys: &[KeyEntry], created_ms: i64) -> Result<Hash> {
             key_id: &k.key_id,
             public_key: &k.public_key,
             valid_from: &k.valid_from,
+            pq_public_key: k.pq_public_key.as_deref(),
         })
         .collect();
     list.sort_by(|a, b| (a.valid_from, a.key_id).cmp(&(b.valid_from, b.key_id)));
@@ -436,6 +483,10 @@ pub struct KeysDocument {
     /// a document without revocations is unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revoked: Vec<RevokedKey>,
+    /// The ML-DSA-65 halves of hybrid keys (§5, 1.2), a sibling of `keys` so that a key entry
+    /// never gains a field. Absent when every key is classical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pq_keys: Vec<PqKey>,
 }
 
 /// A revoked service key (§5, 1.1). Only `key_id` is needed; `revoked_at` and `reason` are for
@@ -459,10 +510,16 @@ pub struct AgentKey {
     pub valid_from: String,
     #[serde(deserialize_with = "required")]
     pub valid_to: Option<String>,
+    /// The ML-DSA-65 half of a hybrid agent key (1.2); absent for a classical key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key: Option<String>,
 }
 
 impl AgentKey {
     pub fn validate(&self) -> Result<()> {
+        if let Some(pq) = &self.pq_public_key {
+            crate::sign::parse_pq_public_key(pq).map_err(|e| Error::new(format!("agent key {}: {e}", self.key_id)))?;
+        }
         validate_window(&self.valid_from, self.valid_to.as_deref())
             .map_err(|e| Error::new(format!("agent key {}: {e}", self.key_id)))
     }
@@ -478,6 +535,10 @@ pub struct Registration {
     pub agent: String,
     pub public_key: String,
     pub valid_from: String,
+    /// The ML-DSA-65 half of a hybrid key (§2.4, 1.2); absent for a classical key, whose
+    /// registration hashes exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key: Option<String>,
 }
 
 impl Registration {
@@ -498,8 +559,11 @@ pub struct AgentKeyEntry {
     #[serde(deserialize_with = "required")]
     pub valid_to: Option<String>,
     /// The key's own signature (domain `agent_key`) over
-    /// `sha256(JCS({agent, key_id, public_key, valid_from, valid_to}))`.
+    /// `sha256(JCS({agent, key_id, public_key, valid_from, valid_to, pq_public_key?}))`.
     pub sig: String,
+    /// The ML-DSA-65 half of a hybrid agent key (1.2); absent for a classical key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -509,6 +573,8 @@ struct AgentKeySigned<'a> {
     public_key: &'a str,
     valid_from: &'a str,
     valid_to: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pq_public_key: Option<&'a str>,
 }
 
 impl AgentKeyEntry {
@@ -520,6 +586,7 @@ impl AgentKeyEntry {
             public_key: &self.public_key,
             valid_from: &self.valid_from,
             valid_to: self.valid_to.as_deref(),
+            pq_public_key: self.pq_public_key.as_deref(),
         })
     }
 
@@ -533,12 +600,17 @@ impl AgentKeyEntry {
             bail!("key_id {} does not match its public key", self.key_id);
         }
         validate_window(&self.valid_from, self.valid_to.as_deref())?;
+        if let Some(pq) = &self.pq_public_key {
+            crate::sign::parse_pq_public_key(pq)?;
+        }
         crate::sign::verify(
             &self.public_key,
+            self.pq_public_key.as_deref(),
             crate::sign::Domain::AgentKey,
             &self.signed_hash()?,
             &self.sig,
         )
+        .map(|_| ())
         .map_err(|_| {
             Error::new(format!(
                 "the self-signature of key {} for {} does not verify",
@@ -549,6 +621,8 @@ impl AgentKeyEntry {
 }
 
 pub const AGENT_KEYS_FORMAT: &str = "signafaide-agent-keys/1";
+/// The manifest format a client writes when any of its keys is hybrid (1.2); readers take both.
+pub const AGENT_KEYS_FORMAT_2: &str = "signafaide-agent-keys/2";
 
 /// The name of the note a new instance writes first when it continues a chain its disk does not
 /// hold (§8): records an earlier instance wrote but had not sent are not in the chain.
@@ -610,6 +684,10 @@ pub struct PackAnchor {
 }
 
 pub const PACK_FORMAT: &str = "signafaide-pack/1";
+/// The pack format when any key in the pack is hybrid (1.2): the service has `service_pq_keys`, or
+/// an agent key has `pq_public_key`. A reader of 1.2 takes both; a reader before 1.2 refuses `/2`
+/// by its format rather than by an unknown field.
+pub const PACK_FORMAT_2: &str = "signafaide-pack/2";
 
 /// §7 the export filter a pack was made with. `agents` null means every agent of the project.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -637,6 +715,10 @@ pub struct Pack {
     pub project_name: Option<String>,
     pub env: Env,
     pub service_keys: Vec<KeyEntry>,
+    /// The ML-DSA-65 halves of the hybrid keys among `service_keys` (1.2, as a keys document's
+    /// `pq_keys`, §5). Only in a `signafaide-pack/2`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_pq_keys: Vec<PqKey>,
     pub agent_keys: Vec<AgentKey>,
     pub filter: PackFilter,
     /// The newest signed head of each exported agent at export time.
@@ -719,6 +801,13 @@ impl Pack {
         })
     }
 
+    /// The pack's own service keys with their ML-DSA-65 halves attached.
+    pub fn service_keys_with_pq(&self) -> Result<Vec<KeyEntry>> {
+        let mut keys = self.service_keys.clone();
+        attach_pq_keys(&mut keys, &self.service_pq_keys)?;
+        Ok(keys)
+    }
+
     /// Pack-level rules beyond the field types.
     pub fn validate(&self) -> Result<()> {
         if !valid_project_id(&self.project) {
@@ -736,6 +825,11 @@ impl Pack {
         for k in &self.agent_keys {
             k.validate()?;
         }
+        let hybrid = !self.service_pq_keys.is_empty() || self.agent_keys.iter().any(|k| k.pq_public_key.is_some());
+        if hybrid && self.format == PACK_FORMAT {
+            bail!("a {PACK_FORMAT} pack holds no ML-DSA-65 keys ({PACK_FORMAT_2} does)");
+        }
+        self.service_keys_with_pq()?;
         for (name, t) in [("from", &self.filter.from), ("to", &self.filter.to)] {
             if let Some(t) = t {
                 time::parse(t).map_err(|e| Error::new(format!("filter.{name}: {e}")))?;

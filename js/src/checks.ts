@@ -666,6 +666,8 @@ export interface ServiceKey {
   public_key: string;
   valid_from?: string | null;
   valid_to?: string | null;
+  /** The ML-DSA-65 half of a hybrid key (spec 1.2), from its keys document's `pq_keys`. */
+  pq_public_key?: string;
 }
 
 /** Whether service key `k` is active at time `at`: `valid_from <= at < valid_to` (a null `valid_to` is open). */
@@ -694,7 +696,9 @@ export function keyProblem(
   if (revoked.includes(key.key_id)) return "revoked";
   if (!keyActive(key, at)) return "not_active";
   try {
-    return typeof sig === "string" && verifySig(key.public_key ?? "", domain, hash, sig) ? null : "signature";
+    return typeof sig === "string" && verifySig(key.public_key ?? "", domain, hash, sig, key.pq_public_key ?? null)
+      ? null
+      : "signature";
   } catch {
     return "signature";
   }

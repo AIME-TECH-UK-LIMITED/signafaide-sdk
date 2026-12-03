@@ -1127,10 +1127,15 @@ class Recorder:
             if not print_only:
                 self.state.learn_project(api_key, project, key_env)
         key, doc = self.state.new_key_file(agent)
-        reg = registration(project, key_env, agent, doc["public_key"], doc["created"])
+        reg = registration(project, key_env, agent, doc["public_key"], doc["created"], doc.get("pq_public_key"))
         try:
             resp = self.client(api_key=api_key).register_agent(
-                agent, doc["public_key"], doc["created"], key.sign("register", hash_json(reg)), None
+                agent,
+                doc["public_key"],
+                doc["created"],
+                key.sign("register", hash_json(reg)),
+                None,
+                doc.get("pq_public_key"),
             )
         except SignafaideError as e:
             if e.code == "bad_signature":
@@ -1164,12 +1169,13 @@ class Recorder:
         now_ = now()
         floor = (datetime.now(timezone.utc) - KEY_MAX_AGE).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         valid_from = min(max(self.state.key_created(agent, scope) or now_, floor), now_)
-        reg = registration(project, env, agent, b64url(k.public_key), valid_from)
+        pq = b64url(k.pq_public_key) if k.pq_public_key is not None else None
+        reg = registration(project, env, agent, b64url(k.public_key), valid_from, pq)
         h = hash_json(reg)
         retired = self.state.retired_keys(agent, scope)
         rotation = {"key_id": retired[0][0].key_id, "sig": retired[0][0].sign("rotate", h)} if retired else None
         try:
-            resp = client.register_agent(agent, reg["public_key"], valid_from, k.sign("register", h), rotation)
+            resp = client.register_agent(agent, reg["public_key"], valid_from, k.sign("register", h), rotation, pq)
         except SignafaideError as e:
             if e.permanent:
                 raise self._explain(e, f"{project}/{env}/{agent}", k.key_id, k.key_id) from None

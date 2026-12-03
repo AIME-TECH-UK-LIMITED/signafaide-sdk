@@ -80,12 +80,19 @@ def test_clean_pack_passes(pack, keys):
     assert (
         lines[0].startswith("signafAIde pack prj_")
         and no_counts(lines[-1]).startswith("PASS" + SCOPE)
-        and len(lines) == 16
+        and len(lines) == 17
     )
-    assert lines[-3].startswith("pending: co-signed, waiting for the public timestamp")
+    assert lines[-4].startswith("pending: co-signed, waiting for the public timestamp")
+    # Spec 1.2: the SDK's keys and the (fake) witness's key are hybrid, so every record round-trips
+    # with both signatures.
+    assert lines[-2] == (
+        "signatures: records: 5 hybrid (Ed25519 + ML-DSA-65), 0 classical only (Ed25519); export statement: hybrid"
+    )
+    assert pack["format"] == "signafaide-pack/2" and "service_pq_keys" in pack
+    assert all("." in rec["sig"] and "." in rec["receipt"]["batch_sig"] for rec in pack["records"])
     # Tool coverage (§7), a note before the result line: this agent declared no tool list.
     assert (
-        lines[-2]
+        lines[-3]
         == "coverage: claims-project: no tool list was declared, so the pack cannot show which of the agent's tools are recorded"
     )
     assert r.coverage == {"claims-project": {"declared": [], "undeclared_recorded": [], "declared_at_seq": None}}

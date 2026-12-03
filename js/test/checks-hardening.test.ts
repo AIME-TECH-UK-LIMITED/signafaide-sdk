@@ -298,6 +298,8 @@ describe("hardening: the witness's keys", () => {
     public_key: b64url(k.publicKey),
     valid_from: "2020-01-01T00:00:00.000Z",
     valid_to: null,
+    // A hybrid key (1.2): the fake witness serves its ML-DSA-65 half in `pq_keys`.
+    ...(k.pqPublicKey ? { pq_public_key: b64url(k.pqPublicKey) } : {}),
   });
   /** The witness switches to a new key and revokes the one that signed what the client holds. */
   function switchAndRevoke() {
@@ -495,10 +497,10 @@ describe("hardening: the witness's keys", () => {
     let n = 0;
     const keysRead = vi.spyOn(Client.prototype, "serviceKeys").mockImplementation(
       async () =>
-        ({
-          keys: [ctx.service.keyDoc],
-          revoked: Array.from({ length: 70 }, () => ({ key_id: (n++).toString(16).padStart(16, "0") })),
-        }) as never,
+        ctx.service.keysDocument(
+          [ctx.service.keyDoc],
+          Array.from({ length: 70 }, () => ({ key_id: (n++).toString(16).padStart(16, "0") })),
+        ) as never,
     );
     const listRead = vi.spyOn(Client.prototype, "fingerprints");
     let t = Date.now();
@@ -691,7 +693,7 @@ describe("hardening: the witness's keys", () => {
       served.mockImplementationOnce(() => new Promise((r) => (release = r)) as never);
       const a = ctx.rec.checks.freshKeys(true, "force");
       const b = ctx.rec.checks.freshKeys(); // waits for the same read
-      release({ keys: [ctx.service.keyDoc] });
+      release(ctx.service.keysDocument());
       await Promise.all([a, b]);
       expect(served).toHaveBeenCalledTimes(1);
       expect(entry().failed).toBeUndefined();

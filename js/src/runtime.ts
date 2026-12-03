@@ -1166,7 +1166,7 @@ export class Recorder {
       if (!print) this.state.learnProject(apiKey, project, keyEnv);
     }
     const { key, doc } = this.state.newKeyFile(agent);
-    const reg = registration(project, keyEnv, agent, doc.public_key, doc.created);
+    const reg = registration(project, keyEnv, agent, doc.public_key, doc.created, doc.pq_public_key ?? null);
     const h = hashJson(reg);
     let resp;
     try {
@@ -1175,6 +1175,8 @@ export class Recorder {
         doc.public_key,
         doc.created,
         key.sign("register", h),
+        undefined,
+        doc.pq_public_key,
       );
     } catch (e) {
       if (e instanceof SignafaideError && e.code === "bad_signature") {
@@ -1208,13 +1210,21 @@ export class Recorder {
     const created = this.state.keyCreated(agent, scope) ?? nowIso;
     let validFrom = created > floor ? created : floor;
     if (validFrom > nowIso) validFrom = nowIso;
-    const reg = registration(project, env, agent, b64url(k.publicKey), validFrom);
+    const pq = k.pqPublicKey ? b64url(k.pqPublicKey) : null;
+    const reg = registration(project, env, agent, b64url(k.publicKey), validFrom, pq);
     const h = hashJson(reg);
     const retired = this.state.retiredKeys(agent, scope)[0]?.[0];
     const rotation = retired ? { key_id: retired.keyId, sig: retired.sign("rotate", h) } : undefined;
     let resp;
     try {
-      resp = await client.registerAgent(agent, reg.public_key, validFrom, k.sign("register", h), rotation);
+      resp = await client.registerAgent(
+        agent,
+        reg.public_key,
+        validFrom,
+        k.sign("register", h),
+        rotation,
+        pq ?? undefined,
+      );
     } catch (e) {
       if (e instanceof SignafaideError && e.permanent)
         throw this.explain(e, `${project}/${env}/${agent}`, k.keyId, k.keyId);

@@ -321,7 +321,7 @@ describe("declarations in the chain", () => {
       Array.from({ length: 25 }, (_, i) => [`tool_${String(i).padStart(2, "0")}`, true]),
     );
     let runs = 0;
-    while (child.exitCode === null && runs < 200) {
+    while (child.exitCode === null && runs < 40) {
       const rec = new Recorder({ quiet: true }); // each one declares, as a new process would
       rec.declareTools(tools, { source: "sdk", origin: "declared" });
       rec.close();
@@ -344,7 +344,9 @@ describe("declarations in the chain", () => {
     expect(all.map((r) => r.envelope.seq)).toEqual(all.map((_, i) => i + 1));
     expect(all.filter((r) => toolNote(r.envelope.kind, r.envelope.name)).length).toBe(runs * 26);
     expect((await verify()).ok).toBe(true);
-  });
+    // Up to 40 declarations of 26 records each, every one signed with ML-DSA-65 too (spec 1.2,
+    // pure JS: about 14 ms a signature), and all of them verified: longer than the default 30 s.
+  }, 120_000);
 });
 
 describe("the agent's tool list stays fresh (SPEC §8)", () => {

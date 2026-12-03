@@ -4,6 +4,18 @@ Notable changes to the signafAIde SDK: the TypeScript and Python packages, the M
 Every release shares one version number and is a git tag; changes to the spec (`spec/SPEC.md`) are noted with the release that made them.
 Records and packs written by a version verify with that version and later ones, unless an entry says otherwise.
 
+## v0.6.0 (unreleased)
+
+Spec 1.2: post-quantum signatures beside Ed25519. Records and packs written by 0.5.x and earlier verify with 0.6.0 unchanged (reported as classical only); packs, manifests and signatures from hybrid keys need 0.6.0 or later.
+
+- Hybrid keys: every key the SDK makes from now on (an agent's first key, `keys create`, `keys rotate`, a repair's new key) is an Ed25519 key with an ML-DSA-65 key (NIST FIPS 204) beside it, each from its own seed. It signs every item with both, over the same bytes, written `<Ed25519>.<ML-DSA-65>` in the same fields as before. A key made before 0.6.0 keeps signing classically until it is rotated.
+- The ML-DSA-65 public key travels with the key: `pq_public_key` in the registration (`POST /v1/agents`), in the agent-key manifest (format `signafaide-agent-keys/2`, self-signed with both halves), in a pack's agent keys and in the key file; `pq_keys`, a sibling of `keys`, in the service keys document; `service_pq_keys` in a pack (format `signafaide-pack/2`). Anchors' `keys_hash` covers a hybrid service key's ML-DSA-65 key.
+- No downgrade: whether a key is hybrid comes from where the verifier learns the key, never from the signature. A hybrid key's signature without its ML-DSA-65 half, or with a bad one, fails in every verifier (Rust core and `signafaide-verify`, Python, TypeScript, the npm verifier); a key the customer's manifest and the pack disagree on fails its records.
+- Every verifier reports the signature kinds of a pack: `signatures: records: <h> hybrid (Ed25519 + ML-DSA-65), <c> classical only (Ed25519); export statement: ...`, and `signatures` in `--json`. A classical-only record still passes.
+- Libraries: the Rust core uses RustCrypto `ml-dsa` 0.1.2, Python `cryptography` 48 or later (now the minimum), TypeScript `@noble/post-quantum` 0.7.1.
+- The drand round's BLS signature is drand's own and stays as drand signs it; it is only verified.
+- `spec/vectors.json` has a `hybrid` section (keys from seeds, a signature per domain, the cases that must fail, a registration, manifests, a keys document, a `keys_hash`), 4 hybrid pack variants and 10 hybrid tampered packs.
+
 ## v0.5.9 (2026-11-24)
 
 Spec stays 1.1; records do not change. The skill and the plugin follow the Anthropic Software Directory Policy more closely.

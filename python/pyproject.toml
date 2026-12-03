@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "signafaide"
-version = "0.5.9"
+version = "0.6.0"
 description = "Checks risky AI agent tool calls before they run: an independent witness allows or blocks them under your rules, and every call is signed and verifiable offline."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
-dependencies = ["cryptography>=41"]
+dependencies = ["cryptography>=48"]
 keywords = ["ai-agents", "audit-trail", "tamper-evident", "verifiable", "eu-ai-act", "provenance", "opentelemetry"]
 classifiers = [
   "License :: OSI Approved :: Apache Software License",

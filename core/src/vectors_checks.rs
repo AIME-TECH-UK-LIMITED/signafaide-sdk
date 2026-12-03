@@ -434,7 +434,7 @@ pub fn generate() -> Value {
             .iter()
             .map(|&(sd, vd)| {
                 let sig = sk.sign(sd, &probe);
-                assert!(sign::verify(&svc_pub, vd, &probe, &sig).is_err(), "cross domain verified");
+                assert!(sign::verify(&svc_pub, None, vd, &probe, &sig).is_err(), "cross domain verified");
                 json!({"sig_domain": sd.as_str(), "verify_domain": vd.as_str(), "key": "service", "hash": probe.hex(), "sig": sig, "valid": false})
             })
             .collect::<Vec<_>>()),
@@ -1992,6 +1992,7 @@ fn ruled_record() -> RuledRecord {
         assert!(
             sign::verify(
                 &svc_pub,
+                None,
                 Domain::Ruling,
                 &hash_json(&t["ruling"]).unwrap(),
                 t["ruling_sig"].as_str().unwrap()
@@ -2000,7 +2001,14 @@ fn ruled_record() -> RuledRecord {
             "tampered ruling verified"
         );
     }
-    sign::verify(&svc_pub, Domain::Ruling, &ruh, receipt["ruling_sig"].as_str().unwrap()).unwrap();
+    sign::verify(
+        &svc_pub,
+        None,
+        Domain::Ruling,
+        &ruh,
+        receipt["ruling_sig"].as_str().unwrap(),
+    )
+    .unwrap();
     let vector = json!({
         "record": {"envelope": env, "key_id": ak.key_id(), "sig": rsig, "content": content, "salt": csalt, "disclosed": values, "disclosed_salt": DISCLOSED_SALT},
         "envelope_jcs": jcs::canonicalize(&env).unwrap(), "record_hash": rh, "receipt": receipt, "ruling_jcs": jcs::canonicalize(&ruling).unwrap(), "ruling_hash": ruh,

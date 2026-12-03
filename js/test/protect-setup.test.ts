@@ -459,7 +459,7 @@ describe("prove", () => {
     expect(ctx.service.auditorLinks).toHaveLength(1);
     const body = ctx.service.auditorLinks[0];
     expect(body).toMatchObject({ agent: "payout-bot", tool: "approve_payout", days: 7 });
-    expect(body.agent_keys.format).toBe("signafaide-agent-keys/1");
+    expect(body.agent_keys.format).toBe("signafaide-agent-keys/2"); // the key is hybrid (spec 1.2)
     expect(body.agent_keys.keys.map((k: any) => k.agent)).toEqual(["payout-bot"]);
     expect(Object.values(Object.values(body.head)[0] as any)[0]).toHaveProperty("payout-bot");
     [c, out] = await cli("prove", "approve_payout");

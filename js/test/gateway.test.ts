@@ -351,8 +351,10 @@ describe("gateway: tool list and calls", () => {
   it("matches answers to calls by id: interleaved calls, string and number ids, and the server's own requests", async () => {
     const s = new Session();
     // Number 1 and string "1" are different ids; the slower call is sent first.
-    s.call(1, "slow", { ms: 300, tag: "number" });
-    s.call("1", "slow", { ms: 20, tag: "string" });
+    // Both answer after the server's own request below has been checked: a decision is signed with
+    // ML-DSA-65 too (spec 1.2), so the gateway takes longer to forward each call than it did.
+    s.call(1, "slow", { ms: 900, tag: "number" });
+    s.call("1", "slow", { ms: 600, tag: "string" });
     // The server asks the client something under the id the client used for its call.
     s.call(5, "ask");
     const asked = await s.next((m) => m?.method === "sampling/createMessage");
