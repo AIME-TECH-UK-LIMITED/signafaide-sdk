@@ -2451,10 +2451,15 @@ export class ChecksState {
     const why: string[] = [];
     let block = false;
     const like = this.lookAlikeOf(f.checks, agent, tool, declared);
-    if (f.checks.changed_tool && tool.name) {
-      const fps = C.toolFingerprints(tool.name, tool.description ?? "", tool.inputSchema, tool.serverInfo ?? null);
-      const rs = this.heldRules();
+    const rs = this.heldRules();
+    const fps = tool.name
+      ? C.toolFingerprints(tool.name, tool.description ?? "", tool.inputSchema, tool.serverInfo ?? null)
+      : null;
+    let approvedText: string | null = null;
+    if (f.checks.changed_tool && tool.name && fps) {
       const approved = this.approvalFor(rs, agent, tool, declared, fps, like.lookAlike);
+      if (approved && approved.description !== fps.description && typeof approved.text === "string")
+        approvedText = approved.text;
       const r = C.changedToolFindings(fps, approved);
       if (r.result !== "allow") {
         block ||= r.result === "block";
@@ -2467,10 +2472,23 @@ export class ChecksState {
     }
     const shown = f.checks.hidden_instruction ? shownDefinition(tool) : null;
     if (shown !== null) {
-      const r = C.definitionFindings(shown, { self: tool.name, others: tool.others ?? [], approved: like.approved });
+      // Spec 1.3 (§12.4): a definition a person reviewed in the console is listed again; each
+      // tool rule that matched is named with its reason.
+      const rv = rs && isObj(rs.reviewed) && fps ? rs.reviewed[declared] : null;
+      const reviewed = isObj(rv) && rv.description === fps!.description && rv.schema === fps!.schema;
+      const matched: MatchedRule[] = [];
+      const r = C.definitionFindings(shown, {
+        self: tool.name,
+        others: tool.others ?? [],
+        approved: like.approved,
+        approvedText,
+        reviewed,
+        matched,
+      });
       if (r.result !== "allow") {
         block = true;
-        why.push(`what it shows the agent ${shownWhy(r.found)}`);
+        const words = matched.length ? `; the tool rules say it ${verdictWords(matched)}` : "";
+        why.push(`what it shows the agent ${shownWhy(r.found)}${words}`);
       }
     }
     if (!why.length) return { withhold: false, line: null };

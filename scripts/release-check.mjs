@@ -267,6 +267,11 @@ else {
   const off = keys.filter((f) => read(f) !== read(keys[0]));
   if (off.length) fail(`the pinned service keys differ from ${keys[0]}: ${off.join(", ")}`);
   else ok(`the pinned service keys are the same in ${keys.length} files`);
+  // Spec 1.3 (§12.4): one tool rules file, shipped unchanged in both SDKs.
+  const rules = ["spec/tool-rules.json", "js/tool-rules.json", "python/src/signafaide/tool-rules.json"];
+  const rulesOff = rules.filter((f) => read(f) !== read(rules[0]));
+  if (rulesOff.length) fail(`the tool rules differ from ${rules[0]}: ${rulesOff.join(", ")}`);
+  else ok(`the tool rules are the same in ${rules.length} files`);
   if (read("verifier/LICENSE") !== read("LICENSE")) fail("verifier/LICENSE is not LICENSE: copy it");
   else ok("verifier/LICENSE is LICENSE");
   // The Rust crates' licences, shipped beside LICENSE in the binaries' release, the wheels and the
