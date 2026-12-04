@@ -36,6 +36,7 @@ import {
   manifestErrors,
   receiptErrors,
   recordErrors,
+  shown,
   validProjectId,
   validTime,
   type AgentKeyEntry,
@@ -1068,7 +1069,7 @@ function signedHeadError(sh: any): string {
 function packError(pack: any): string | null {
   if (!pack || typeof pack !== "object" || Array.isArray(pack)) return "the pack is not a JSON object";
   if (pack.format !== PACK_FORMAT && pack.format !== PACK_FORMAT_2)
-    return `format is '${pack.format}', expected '${PACK_FORMAT}' or '${PACK_FORMAT_2}'`;
+    return `format is '${shown(pack.format)}', expected '${PACK_FORMAT}' or '${PACK_FORMAT_2}'`;
   const fields = [
     "format",
     "generated",

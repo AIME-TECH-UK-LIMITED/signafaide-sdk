@@ -72,7 +72,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: AIME-TECH-UK-LIMITED/signafaide-action@2ea36556c1f7bc03c364178c900024d40cbacac1 # v0.6.0
+      - uses: AIME-TECH-UK-LIMITED/signafaide-action@3c4af5133f270552f3499891b3886847b02f4783 # v0.7.0
 ```
 
 On a pull request the action checks the tools the pull request adds or changes; on a push, every tool. It adds an error note on the line of each unprotected tool, writes a table with the fix to the job summary, and fails the job when there is one. Pin it by its full commit SHA.

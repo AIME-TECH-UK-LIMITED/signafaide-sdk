@@ -15,6 +15,7 @@ import { parseJson } from "../src/jcs.js";
 import * as R from "../src/receipts.js";
 import * as T from "../src/tool-rules.js";
 import { crossCheckKeys, parseAgentKeys, parseServiceKeys, serviceKeySet, verifyPack } from "../src/verifier.js";
+import { manifestErrors } from "../src/records.js";
 
 const spec = path.resolve(__dirname, "../../spec");
 const V = parseJson(fs.readFileSync(path.join(spec, "vectors.json"), "utf8")) as any;
@@ -96,6 +97,12 @@ describe("fuzz: the verifier's parsing", () => {
       }),
       { numRuns: RUNS },
     );
+  });
+
+  it("a format that is not a string is refused, never a crash (found by this fuzz test)", () => {
+    const bad = { toString: "" };
+    expect(manifestErrors({ format: [bad], keys: [] })[0]).toMatch(/^format is '\[\{"toString":""\}\]', expected/);
+    survives(() => parseAgentKeys({ format: [bad], keys: [] }));
   });
 
   it("a mutated or arbitrary keys document is refused or read, never a crash", () => {

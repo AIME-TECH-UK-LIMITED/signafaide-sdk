@@ -174,6 +174,8 @@ describe("the release check", () => {
     "gemini-extension.json",
     ".cursor-plugin/plugin.json",
     "mcp.json",
+    "action/action.yml",
+    "action/README.md",
     "README.md",
     "LICENSE",
     "spec/service-keys.json",
