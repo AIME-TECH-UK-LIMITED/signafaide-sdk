@@ -100,10 +100,9 @@ const versions = {
   // The GitHub Action runs this version by default, and its README shows the command it runs.
   "action/action.yml (default version)": read("action/action.yml").match(/default: "([0-9]+\.[0-9]+\.[0-9]+)"/)?.[1],
   ...Object.fromEntries(
-    [...read("action/README.md").matchAll(/signafaide@([0-9]+\.[0-9]+\.[0-9]+)|\| `([0-9]+\.[0-9]+\.[0-9]+)` \|/g)].map((m, i) => [
-      `action/README.md (version mention ${i + 1})`,
-      m[1] ?? m[2],
-    ]),
+    [...read("action/README.md").matchAll(/signafaide@([0-9]+\.[0-9]+\.[0-9]+)|\| `([0-9]+\.[0-9]+\.[0-9]+)` \|/g)].map(
+      (m, i) => [`action/README.md (version mention ${i + 1})`, m[1] ?? m[2]],
+    ),
   ),
   ...Object.fromEntries(
     [...read("README.md").matchAll(/signafaide-mcp@([0-9]+\.[0-9]+\.[0-9]+)/g)].map((m, i) => [
