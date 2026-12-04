@@ -390,6 +390,9 @@ def test_variants(v, bls):
         assert r.to_dict()["rules"] == case["expect"]["rules"], case["name"]
         assert r.rules_lines() == case["expect"]["rules_lines"], case["name"]
         assert all(f"rules: {line}" in str(r).splitlines() for line in case["expect"]["rules_lines"]), case["name"]
+        # Spec 1.3: what people decided (approvals of held calls, emergency stops).
+        assert r.people == case["expect"].get("people_lines", []), case["name"]
+        assert all(f"people: {line}" in str(r).splitlines() for line in r.people), case["name"]
     assert sum(1 for c in v["variants"] if c["expect"]["rules_lines"]) >= 2
     assert (
         sum(1 for c in v["variants"] if any(x["declared_at_seq"] is not None for x in c["expect"]["coverage"].values()))
@@ -408,7 +411,7 @@ def test_pack_without_bls_says_not_checked(v):
 
 
 def test_tampered_packs(v, bls):
-    assert len(v["tampered"]) == 82
+    assert len(v["tampered"]) == 84
     for case in v["tampered"]:
         keys, o = options(case, v, drand=bls)
         r = verify_pack(case["pack"], keys, **o)

@@ -15,13 +15,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import checks as C
-from . import scan
+from . import scan, tool_rules
 from .coverage import declared_name
 from .crypto import hash_json, new_salt
 from .http import DEFAULT_URL, SignafaideError
 from .jcs import canonicalize, dumps
 from .state import atomic_write
-from .records import now, parse_time
+from .records import now, parse_time, record_hash
 from .notes import development
 from .verifier import _epoch_ms, _fmt as _fmt_ms, load_service_key_set
 from ._version import __version__
@@ -296,6 +296,13 @@ def shown_why(found: List[str]) -> str:
         parts.append("instructs about other tools (tool_shadowing)")
     if "look_alike_name" in found:
         parts.append("has a name that passes for another tool's (look_alike_name)")
+    ruled = [
+        x
+        for x in found
+        if x in ("long_description", "hidden_text", "embedded_address", "mixed_scripts", "changed_instruction")
+    ]
+    if ruled:
+        parts.append(f"matches the tool rules ({', '.join(ruled)})")
     return " and ".join(parts) or f"holds hidden instructions ({', '.join(found)})"
 
 
@@ -339,6 +346,21 @@ class Plan:
     #: What protects a strict call (``meta.protected_by``, §8, SDK 0.5.2): ``code``,
     #: ``checks_file``, ``console``, in that order; empty when the call is not strict.
     protected_by: List[str] = dataclasses.field(default_factory=list)
+    #: Spec 1.3 (§12.1): the salt and hash of a strict call's arguments, set when its decision is
+    #: written; the salt never leaves the machine but to the tool, with the receipt.
+    args_salt: Optional[str] = None
+    args_hash: Optional[str] = None
+    #: The receipt handed to the tool: ``{check_receipt, check_receipt_sig, service_key_id,
+    #: args_salt, disclosed_salt}``, once the witness allowed the call or a person approved it.
+    receipt: Optional[dict] = None
+    #: How long a held call waits for a person (§12.2): the code's option, else the checks file's
+    #: ``hold_timeout_ms``, else ``HOLD_MS``.
+    hold_timeout_ms: int = 900_000
+
+
+#: Spec 1.3 (§12.2): how long a held call waits for a person at most, and how often it asks.
+HOLD_MS = 900_000
+HOLD_POLL_S = 2.0
 
 
 #: A protected call retries a failed request within its ruling timeout: first after this many ms,
@@ -810,11 +832,11 @@ class ChecksState:
         if rs is not None and rs.get("approved") is not None:
             return rs["approved"].get(declared)
         if not look_alike:
-            return self.local_approval(agent, server_identity(tool), declared, fps)
+            return self.local_approval(agent, server_identity(tool), declared, fps, tool.description)
         have = self.approvals(agent).get(approval_key(server_identity(tool), declared))
         return have if _is_approval(have) else {"description": fps["description"], "schema": fps["schema"]}
 
-    def local_approval(self, agent: str, server: str, name: str, fps: dict) -> dict:
+    def local_approval(self, agent: str, server: str, name: str, fps: dict, text: Optional[str] = None) -> dict:
         """A tool's local approval (§8): its fingerprints the first time the client sees it, kept
         per agent, server and tool name. An approval written before servers were part of the key
         (the bare tool name) belongs to the first server that asks for that name."""
@@ -830,6 +852,10 @@ class ChecksState:
                     doc[key] = doc.pop(name)  # migrated: the old key is this server's
                 else:
                     doc[key] = {"description": fps["description"], "schema": fps["schema"], "at": now()}
+                    # Spec 1.3 (§12.4): the approved description's text, kept on this machine only,
+                    # so a sentence added later is read on its own (the `added` tool rule).
+                    if isinstance(text, str) and len(text) <= 1 << 20:
+                        doc[key]["text"] = text
                 _write_pretty(path, doc)
             return doc[key]
 
@@ -1723,9 +1749,13 @@ class ChecksState:
             cidrs = list(f["addresses"]["cidrs"]) + (list(rs["addresses"]["cidrs"]) if rs else [])
             results.append(C.entry("address", C.address_findings(args, hosts, cidrs, f["addresses"]["resolve"]), mode))
         like_approved, look_alike = self._look_alike_of(on, agent, tool, decl)
+        approved_text: Optional[str] = None
         if on["changed_tool"]:
             approved = self._approval_for(rs, agent, tool, decl, fps, look_alike)
             results.append(C.entry("changed_tool", C.changed_tool_findings(fps, approved), mode))
+            if approved is not None and approved.get("description") != fps["description"]:
+                t = approved.get("text")
+                approved_text = t if isinstance(t, str) else None
         if on["fingerprint"] and held is not None:
             excepted = C.excepted_pairs(rs) if rs is not None else None
             results.append(
@@ -1742,13 +1772,33 @@ class ChecksState:
         if f["rules"] is not None:
             results.append(C.client_rule_entry(f["rules"], mode, "local", agent, decl, args))
             rules_used.append({"set": "local", "version": None, "hash": self._hash(f["rules"])})
+        # Spec 1.3 (§12.3): the emergency stop blocks every strict call of a stopped agent here, before
+        # the witness is asked, so it holds also when the witness cannot be reached.
+        stopped = C.stop_codes(rs, agent) if (strict and rs is not None) else []
+        if stopped:
+            results.append({"check": "stop", "result": "block", "mode": "enforce", "found": stopped})
+        tool_rules_hit: List[dict] = []
         # hidden_instruction: what the agent is shown of the tool blocks; without a finding there, the
         # arguments are read too, a note only (a possible hidden instruction, handed to the caller).
         notes: List[dict] = []
         if on["hidden_instruction"]:
             shown = shown_definition(tool)
+            reviewed = bool(rs) and (rs.get("reviewed") or {}).get(decl) == {
+                "description": fps["description"],
+                "schema": fps["schema"],
+            }
             definition = (
-                C.definition_findings(shown, tool.name, tool.others, like_approved) if shown is not None else None
+                C.definition_findings(
+                    shown,
+                    tool.name,
+                    tool.others,
+                    like_approved,
+                    approved_text=approved_text,
+                    reviewed=reviewed,
+                    matched_out=tool_rules_hit,
+                )
+                if shown is not None
+                else None
             )
             arg_f = C.argument_findings(args)
             fnd = C.decision_instruction_findings(definition, arg_f)
@@ -1808,9 +1858,12 @@ class ChecksState:
             notes=notes,
             protected_by=protected_by,
             stale_blocked=stale_blocked,
+            hold_timeout_ms=f.get("hold_timeout_ms", HOLD_MS),
         )
         if result == "block":
-            plan.blocked = self._block_error(decl, next(e for e in results if e["result"] == "block"), rs, f["rules"])
+            plan.blocked = self._block_error(
+                decl, next(e for e in results if e["result"] == "block"), rs, f["rules"], tool_rules_hit
+            )
         elif (
             strict
             and rs is not None
@@ -1843,7 +1896,9 @@ class ChecksState:
             ruled_by="client",
         )
 
-    def _block_error(self, tool: str, e: dict, rs: Optional[dict], local_rules: Optional[dict]) -> SignafaideBlocked:
+    def _block_error(
+        self, tool: str, e: dict, rs: Optional[dict], local_rules: Optional[dict], matched: Optional[List[dict]] = None
+    ) -> SignafaideBlocked:
         """The words of a block on this machine (spec 1.1): what did not run, the rule in words,
         and how to allow the call, in one sentence."""
         c = e["check"]
@@ -1877,12 +1932,23 @@ class ChecksState:
                 ruled_by="client",
             )
         found = ", ".join(e["found"])
+        if c == "stop":
+            whom = "this agent" if "agent" in e["found"] else "this project"
+            return SignafaideBlocked(
+                f"{tool} did not run: the emergency stop is on for {whom} (rule set version {v}). An admin lifts it in the console.",
+                "blocked",
+                check="stop",
+                rules_version=v,
+                tool=tool,
+                ruled_by="client",
+            )
+        rules_words = f" The tool rules say it {tool_rules.verdict_words(matched)}." if matched else ""
         why = {
             "secret": f"its arguments hold a secret ({found}). To allow it, remove the secret, or send it only to the service that issued it.",
             "address": f"it goes to an address that is not public ({found}). If that address is meant, add the host to addresses in {file}, or to the rule set's allowlist in the console.",
             "changed_tool": f"the tool changed since it was approved ({found}). To allow it, re-approve the tool: `npx signafaide checks approve {tool}`, or in the console when the rule set approves tools.",
             "fingerprint": f"it is on the list of known bad tools ({found}). Remove or replace the tool.",
-            "hidden_instruction": f"what the agent is shown of the tool {shown_why(e['found'])}. Review the tool's description and schema; if it is meant, set the tool's `mode` to `\"watch\"` in {file} (Calibrating: it is shown and noted, nothing is blocked).",
+            "hidden_instruction": f"what the agent is shown of the tool {shown_why(e['found'])}.{rules_words} Review the tool's description and schema; if it is meant, approve the tool in the console (Approve on the flagged tool), or set the tool's `mode` to `\"watch\"` in {file} (Calibrating: it is shown and noted, nothing is blocked).",
         }
         return SignafaideBlocked(
             f"{tool} did not run: {why[c]}", "blocked", check=c, rules_version=v, tool=tool, ruled_by="client"
@@ -1980,7 +2046,10 @@ class ChecksState:
                             self._force_rules = True
                             self.wake()
                     if g["ruling"] == "allow":
+                        plan.receipt = self._receipt_for(receipt, plan, d)
                         return "allow", None
+                    if g.get("basis") == "hold" and g.get("mode") == "enforce":
+                        return self._await_approval(d, plan, tool, g)
                     return "block", self._ruling_error(tool, g)
         # No ruling: the client decides alone. The rules it holds still block what they block; else
         # the tool's If unreachable setting (Stop by default) decides.
@@ -2014,6 +2083,84 @@ class ChecksState:
         if self._no_rule_set:
             return plan.fail != "open"
         return True
+
+    def _receipt_for(self, answer: dict, plan: Plan, d: dict) -> Optional[dict]:
+        """Spec 1.3 (§12.1): the check receipt the witness gave with an allowed call (on the
+        receipt, or on an approval), as the tool is handed it; None when there is none or it does
+        not verify (the tool side then refuses the call, if it requires a receipt)."""
+        cr, sig, kid = answer.get("check_receipt"), answer.get("check_receipt_sig"), answer.get("service_key_id")
+        if not isinstance(cr, dict) or plan.args_salt is None:
+            return None
+        if cr.get("record_hash") != record_hash(d) or cr.get("args_hash") != plan.args_hash:
+            return None
+        h = hash_json(cr)
+        if C.key_problem(self.all_service_keys(), self.revoked_keys(), kid, cr.get("issued"), "check_receipt", h, sig):
+            return None
+        return {
+            "check_receipt": cr,
+            "check_receipt_sig": sig,
+            "service_key_id": kid,
+            "args_salt": plan.args_salt,
+            "disclosed_salt": plan.disclosed_salt if cr.get("disclosed_hash") is not None else None,
+        }
+
+    def _await_approval(self, d: dict, plan: Plan, tool: str, g: dict) -> Tuple[str, Optional[CheckError]]:
+        """Spec 1.3 (§12.2): a held call waits for a person's signed approval in the console, up to
+        its hold timeout. Approved: it runs, handed the check receipt (outcome ruling ``approved``).
+        Rejected: ``blocked``. No decision in time: ``hold_expired``."""
+        h = record_hash(d)
+        deadline = time.monotonic() + min(plan.hold_timeout_ms, HOLD_MS) / 1000
+        interval = HOLD_POLL_S
+        log.warning("signafaide: %s is held for a person's approval in the console (record %s)", tool, h[:16])
+        while time.monotonic() < deadline:
+            try:
+                ans = self.rec.client(timeout=10.0).request("GET", f"/v1/approvals/{h}")
+            except SignafaideError as e:
+                if not (e.retryable or e.code == "network"):
+                    break
+                ans = None
+            if isinstance(ans, dict):
+                st = ans.get("status")
+                if st == "expired":
+                    break
+                if st in ("approved", "rejected") and self._approval_problem(ans, d, plan, tool) is None:
+                    a = ans["approval"]
+                    who = f"{a['by']['person']} ({a['by']['role']})"
+                    if st == "rejected":
+                        return "block", SignafaideBlocked(
+                            f"{tool} did not run: a person rejected it in the console ({who} at {a['time']}).",
+                            "blocked",
+                            check="approval",
+                            tool=tool,
+                            ruled_by="witness",
+                        )
+                    plan.receipt = self._receipt_for(ans, plan, d)
+                    if plan.receipt is not None:
+                        return "approved", None
+                if isinstance(ans.get("interval"), (int, float)) and 1 <= ans["interval"] <= 60:
+                    interval = float(ans["interval"])
+            time.sleep(max(0.0, min(interval, deadline - time.monotonic())))
+        return "block", CheckError(
+            f"{tool} did not run: it was held for a person's approval and nobody approved it within "
+            f"{plan.hold_timeout_ms // 1000} s. Ask an admin or developer to approve it in the console, then call it again.",
+            "hold_expired",
+        )
+
+    def _approval_problem(self, ans: dict, d: dict, plan: Plan, tool: str) -> Optional[str]:
+        """Why an approval answer cannot be taken (§12.2): its form, its signature at its time,
+        and that it names this record, tool and arguments; None when it can."""
+        a, sig, kid = ans.get("approval"), ans.get("approval_sig"), ans.get("service_key_id")
+        if not isinstance(a, dict) or not isinstance(sig, str):
+            return "no approval"
+        if a.get("record_hash") != record_hash(d) or a.get("tool") != d["envelope"]["name"]:
+            return "the approval names another call"
+        if a.get("args_hash") != plan.args_hash:
+            return "the approval is for other arguments"
+        if C.key_problem(
+            self.all_service_keys(), self.revoked_keys(), kid, a.get("time"), "approval", hash_json(a), sig
+        ):
+            return "the approval's signature does not verify"
+        return None
 
     def _ruling_problem(self, receipt: dict, d: dict) -> Optional[str]:
         g = receipt.get("ruling")

@@ -18,6 +18,8 @@ pub struct Item<'a> {
     pub decision_seq: Option<u64>,
     /// The ruling on the record's receipt.
     pub ruling: Option<&'a Value>,
+    /// Spec 1.3 (§12.2): a person's decision on the held call, from its receipt.
+    pub approval: Option<&'a Value>,
 }
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -32,6 +34,28 @@ pub struct Ruled {
     /// Spec 1.1: rulings with a Calibrating rule that could not be evaluated (a field it needs
     /// was not disclosed).
     pub not_calibrated: u64,
+    /// Spec 1.3: of `block`, the calls held for a person (§12.2) and those the emergency stop
+    /// blocked (§12.3). Written only when not zero, so a 1.2 report reads as before.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub held: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub stopped: u64,
+}
+
+/// Spec 1.3 (§12.2): what people decided on held calls.
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub approved: u64,
+    pub rejected: u64,
+    pub undecided: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+fn held_is_empty(h: &Held) -> bool {
+    h.approved + h.rejected + h.undecided == 0
 }
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -63,6 +87,9 @@ pub struct AgentChecks {
     /// The seqs of outcomes whose result the client withheld from the agent (1.1).
     pub withheld: Vec<u64>,
     pub rule_sets: Vec<RuleSetUsed>,
+    /// Spec 1.3: held calls and what people decided; written only when there is one.
+    #[serde(skip_serializing_if = "held_is_empty")]
+    pub held: Held,
 }
 
 fn rule_set_used(v: &Value) -> Option<RuleSetUsed> {
@@ -110,6 +137,17 @@ pub fn agent_checks(items: &[Item<'_>]) -> Option<AgentChecks> {
                 Some("block") => j.ruled.block += 1,
                 _ => {}
             }
+            if g_ruling == Some("block") && g["basis"] == "hold" {
+                j.ruled.held += 1;
+                match d.approval.and_then(|a| a["decision"].as_str()) {
+                    Some("approve") => j.held.approved += 1,
+                    Some("reject") => j.held.rejected += 1,
+                    _ => j.held.undecided += 1,
+                }
+            }
+            if g_ruling == Some("block") && g["basis"] == "stop" {
+                j.ruled.stopped += 1;
+            }
             if g["mode"] == "watch" && g["enforce_ruling"] == "block" {
                 j.ruled.watch_would_block += 1;
             }
@@ -135,7 +173,10 @@ pub fn agent_checks(items: &[Item<'_>]) -> Option<AgentChecks> {
                 Some(_) => j.no_ruling.not_run += 1,
             }
         }
-        let blocked = result == "block" || g_ruling == Some("block");
+        // A held call that a person approved runs on the approval (§12.2), not after a block.
+        let approved =
+            d.approval.is_some_and(|a| a["decision"] == "approve") && oc.is_some_and(|c| c["ruling"] == "approved");
+        let blocked = result == "block" || (g_ruling == Some("block") && !approved);
         if blocked && o.is_some() && o_ran && !o_none {
             j.ran_after_block.push(d.seq);
         }
@@ -193,6 +234,12 @@ pub fn lines(agent: &str, j: &AgentChecks) -> Vec<String> {
         if j.ruled.block > 0 {
             p.push(format!("{} blocked", j.ruled.block));
         }
+        if j.ruled.held > 0 {
+            p.push(format!("{} of them held for a person's approval", j.ruled.held));
+        }
+        if j.ruled.stopped > 0 {
+            p.push(format!("{} of them by the emergency stop", j.ruled.stopped));
+        }
         if j.ruled.watch_would_block > 0 {
             p.push(format!(
                 "{} Calibrating (would have blocked if On)",
@@ -242,6 +289,16 @@ pub fn lines(agent: &str, j: &AgentChecks) -> Vec<String> {
             "{agent}: {} {had}: {}",
             plural(total, "protected call", "protected calls"),
             p.join(", ")
+        ));
+    }
+    let h = &j.held;
+    if !held_is_empty(h) {
+        out.push(format!(
+            "{agent}: {} held for a person's approval: {} approved, {} rejected, {} not decided",
+            plural(h.approved + h.rejected + h.undecided, "call", "calls"),
+            h.approved,
+            h.rejected,
+            h.undecided
         ));
     }
     if !j.ran_after_block.is_empty() {

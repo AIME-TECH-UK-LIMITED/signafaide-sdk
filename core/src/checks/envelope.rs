@@ -62,7 +62,15 @@ fn found_codes(check: &str) -> &'static [&'static str] {
             "tool_shadowing",
             "look_alike_name",
             "possible_hidden_instruction",
+            // spec 1.3 (§12.4): the tool rules of spec/tool-rules.json
+            "long_description",
+            "hidden_text",
+            "embedded_address",
+            "mixed_scripts",
+            "changed_instruction",
         ],
+        // spec 1.3 (§12.3): the emergency stop
+        "stop" => &["project", "agent"],
         _ => &[],
     }
 }
@@ -101,8 +109,9 @@ pub fn validate(kind: Kind, name: &str, checks: &Value) -> Result<(), String> {
     if kind == Kind::Outcome {
         exact_keys(o, &OUTCOME_KEYS, "the checks of an outcome")?;
         let ran = o["ran"].as_bool().ok_or("checks.ran must be true or false")?;
-        let ruling = str_in(&o["ruling"], &["allow", "block", "none", "not_asked"])
-            .ok_or("checks.ruling must be allow, block, none or not_asked")?;
+        // Spec 1.3 (§12.2): `approved`, a held call a person approved.
+        let ruling = str_in(&o["ruling"], &["allow", "block", "none", "not_asked", "approved"])
+            .ok_or("checks.ruling must be allow, block, none, not_asked or approved")?;
         if ran && ruling == "block" {
             return Err("checks.ran is true but checks.ruling is block: a call ruled block never runs".into());
         }
@@ -218,6 +227,7 @@ fn results(o: &Map<String, Value>, kind: Kind) -> Result<usize, String> {
                 "fingerprint",
                 "rule",
                 "hidden_instruction",
+                "stop",
             ],
             _ => &["secret", "hidden_instruction"],
         };
@@ -316,6 +326,10 @@ fn results(o: &Map<String, Value>, kind: Kind) -> Result<usize, String> {
                 if f[..i].iter().any(|x| x.as_str() == Some(c)) {
                     return Err(format!("the '{check}' entry repeats a found code"));
                 }
+            }
+            // Spec 1.3 (§12.3): a stop entry always blocks, in enforce mode, and names what stopped.
+            if check == "stop" && (result != "block" || watch || f.is_empty()) {
+                return Err("a stop entry is a block in `mode` \"enforce\" (On), and names project or agent".into());
             }
             // Spec 1.1: a hidden instruction in arguments or a result is a note.
             let er = e.get("enforce_result").and_then(Value::as_str);

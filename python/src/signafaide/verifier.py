@@ -32,6 +32,9 @@ from .checks import (
     disclosed_errors,
     local_rules_errors,
     ruling_errors,
+    approval_errors,
+    stop_errors,
+    HOLD_MS,
 )
 from .coverage import coverage as tool_coverage, coverage_lines, telemetry as tool_telemetry, telemetry_lines
 from .bitcoin import check_header
@@ -307,6 +310,9 @@ class Report:
     #: Spec 1.2: the kinds of the pack's verified signatures, ``{records_hybrid,
     #: records_classical_only, export}``; None for local state and an unreadable pack.
     signatures: Optional[dict] = None
+    #: Spec 1.3: what people decided, from the pack's signed approvals and stop records (§12.2,
+    #: §12.3), in pack order. A report, never a failure.
+    people: List[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -364,6 +370,7 @@ class Report:
         out += [f"telemetry: {line}" for line in self.telemetry_lines()]
         out += [f"tool-call checks: {line}" for line in self.tool_checks_lines()]
         out += [f"rules: {line}" for line in self.rules_lines()]
+        out += [f"people: {line}" for line in self.people]
         if self.signatures is not None:
             out.append(f"signatures: {signatures_line(self.signatures)}")
         out += self.after
@@ -422,6 +429,7 @@ class Report:
             "tool_call_checks": self.tool_checks,
             "rules": self.rules,
             "signatures": self.signatures,
+            **({"people": self.people} if self.people else {}),
             **({"not_yet": self.after} if self.after else {}),
             **({"blocked": self.blocked} if self.blocked else {}),
         }
@@ -725,6 +733,7 @@ def verify_pack(
     v.pq_conflicts = pq_conflicts
     v.rule_sets = pack.get("rule_sets")
     v.local_rules = pack.get("local_rules")
+    v.stops = pack.get("stops")
     # 1.2: a /2 pack's receipts name their shared batch and head (§7); each record is checked
     # with its full receipt.
     records, v.unresolved = full_records(pack)
@@ -746,6 +755,7 @@ def verify_pack(
         tool_checks=v.tool_checks,
         rules=v.rules,
         signatures=v.signatures(),
+        people=v.people,
     )
 
 
@@ -786,6 +796,12 @@ def export_statement(pack: dict) -> dict:
             out["rule_sets"] = [hash_json(e["rules"]) for e in pack["rule_sets"]]
         except (KeyError, TypeError) as e:
             raise ValueError("a rule_sets entry has no rules") from e
+    # Spec 1.3 (§12.3): the stop records, so none can be dropped.
+    if pack.get("stops") is not None:
+        try:
+            out["stops"] = [hash_json(e["stop"]) for e in pack["stops"]]
+        except (KeyError, TypeError) as e:
+            raise ValueError("a stops entry has no stop") from e
     return out
 
 
@@ -904,7 +920,7 @@ def _pack_errors(pack: Any) -> Optional[str]:
     extra = sorted(
         set(pack)
         - set(fields)
-        - {"project_name", "rule_sets", "local_rules", "service_pq_keys", "batches", "receipt_heads"}
+        - {"project_name", "rule_sets", "local_rules", "service_pq_keys", "batches", "receipt_heads", "stops"}
     )
     if extra:
         return f"unknown field `{extra[0]}`"
@@ -926,6 +942,8 @@ def _pack_errors(pack: Any) -> Optional[str]:
         return "`rule_sets` must be a list"
     if "local_rules" in pack and not isinstance(pack["local_rules"], list):
         return "`local_rules` must be a list"
+    if "stops" in pack and not isinstance(pack["stops"], list):
+        return "`stops` must be a list"
     if pack["env"] not in ("test", "live"):
         return "env must be test or live"
     if not valid_project_id(pack["project"]):
@@ -1149,6 +1167,8 @@ class _Verifier:
     project_name: Optional[str] = None
     rule_sets: Optional[list] = None
     local_rules: Optional[list] = None
+    #: Spec 1.3 (§12.3): the pack's stop records; ``people`` what the approvals and stops say.
+    stops: Optional[list] = None
 
     def __init__(
         self,
@@ -1173,6 +1193,7 @@ class _Verifier:
     ):
         self.service_keys = service_keys
         # Revoked service keys (§5): in the key list and the hash, never used to verify.
+        self.people: List[str] = []
         self.revoked: List[str] = list(revoked or [])
         self.agent_keys = agent_keys
         self.contents = contents
@@ -1525,6 +1546,7 @@ class _Verifier:
                         "checks": e.get("checks"),
                         "decision_seq": seq_of.get(e["ref"]) if e.get("ref") else None,
                         "ruling": (r.get("receipt") or {}).get("ruling"),
+                        "approval": (r.get("receipt") or {}).get("approval"),
                     }
                 )
             j = agent_checks(items)
@@ -1611,7 +1633,70 @@ class _Verifier:
             if h in rulings and rulings[h] != gh:
                 acc.fail(item, "two different rulings for one record")
             rulings.setdefault(h, gh)
+        self._people(shipped, acc)
         return batches
+
+    def _people(self, shipped: list, acc: Any) -> None:
+        """Spec 1.3: a person's decision on a held call (§12.2), on the receipt of its decision,
+        and the emergency stop records (§12.3); each signed, and each said in the report."""
+        for label, r, _h in shipped:
+            rc = r["receipt"]
+            item = f"approval on {label}"
+            a, sig = rc.get("approval"), rc.get("approval_sig")
+            if a is None and sig is None:
+                continue
+            if a is None or sig is None:
+                acc.fail(item, "approval and approval_sig come together")
+                continue
+            acc.checked += 1
+            err = approval_errors(a)
+            if err:
+                acc.fail(item, err)
+                continue
+            at = a["time"]
+            if not self.any_key("approval", hash_json(a), sig, at):
+                acc.fail(item, f"approval_sig does not verify with a service key active at {at}")
+            e = r["envelope"]
+            if (a["record_hash"], a["batch_hash"], a["project"], a["env"], a["agent"], a["tool"]) != (
+                rc["record_hash"],
+                rc["batch_hash"],
+                e["project"],
+                e["env"],
+                e["agent"],
+                e["name"],
+            ):
+                acc.fail(item, "the approval names another record, batch, project, env, agent or tool than its receipt")
+            g = rc.get("ruling")
+            held = _epoch_ms(g["server_time"]) if isinstance(g, dict) and g.get("basis") == "hold" else None
+            t = _epoch_ms(at)
+            if held is None:
+                acc.fail(item, "an approval is only on the receipt of a decision ruled with basis hold")
+            elif t is None or not held <= t <= held + HOLD_MS:
+                acc.fail(item, "the approval's time is not within HOLD_MS (15 minutes) of the held ruling")
+            else:
+                verb = "approved" if a["decision"] == "approve" else "rejected"
+                self.people.append(f"held call {verb} by {a['by']['person']} ({a['by']['role']}) at {at}: {label}")
+        for i, st in enumerate(self.stops or []):
+            item = f"stops[{i}]"
+            acc.checked += 1
+            if not isinstance(st, dict) or set(st) != {"stop", "stop_sig"} or not isinstance(st["stop_sig"], str):
+                acc.fail(item, "a stops entry is {stop, stop_sig}")
+                continue
+            s = st["stop"]
+            err = stop_errors(s)
+            if err:
+                acc.fail(item, err)
+                continue
+            if (s["project"], s["env"]) != (self.project, self.env):
+                acc.fail(item, "the stop record names another project or env than the pack")
+            if not self.any_key("stop", hash_json(s), st["stop_sig"], s["time"]):
+                acc.fail(item, f"stop_sig does not verify with a service key active at {s['time']}")
+                continue
+            whom = f"agent {s['agent']}" if s["agent"] is not None else "the project"
+            self.people.append(
+                f"emergency stop {'on' if s['stop'] else 'lifted'} for {whom} by {s['by']['person']} "
+                f"({s['by']['role']}) at {s['time']}"
+            )
 
     # 7
     def batch_chain(self, batches: Dict[Tuple[int, str], dict]) -> None:
@@ -1686,6 +1771,7 @@ class _Verifier:
                     "records": self.raw_records,
                     **({"project_name": self.project_name} if self.project_name is not None else {}),
                     **({"rule_sets": self.rule_sets} if self.rule_sets is not None else {}),
+                    **({"stops": self.stops} if self.stops is not None else {}),
                 }
                 self.export_kind = self.any_key_kind(
                     "export", hash_json(export_statement(stmt)), self.export_sig, self.generated

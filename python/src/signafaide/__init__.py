@@ -36,6 +36,7 @@ from .decorator import (
     wrap_tools,
 )
 from .experiments import ExperimentReport, VerificationFailed, compare
+from .receipts import ReceiptRefused, check_receipt, receipt_from_mcp, requires_receipt
 from .notes import notes, on_note
 from .http import SignafaideError
 from .replay import Replay, replay
@@ -92,6 +93,10 @@ __all__ = [
     "NotRecorded",
     "KeysRequired",
     "to_jsonable",
+    "requires_receipt",
+    "check_receipt",
+    "receipt_from_mcp",
+    "ReceiptRefused",
     "__version__",
 ]
 

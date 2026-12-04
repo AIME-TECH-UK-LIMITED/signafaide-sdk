@@ -59,6 +59,12 @@ pub enum Domain {
     Rules,
     /// An update or snapshot of the shared fingerprint list (§11.2).
     Fingerprints,
+    /// Spec 1.3: the witness's permission for one call, which the tool side verifies (§12.1).
+    CheckReceipt,
+    /// Spec 1.3: a person's decision on a held call (§12.2).
+    Approval,
+    /// Spec 1.3: an emergency stop switched on or off (§12.3).
+    Stop,
 }
 
 impl Domain {
@@ -76,6 +82,9 @@ impl Domain {
             Domain::Ruling => "ruling",
             Domain::Rules => "rules",
             Domain::Fingerprints => "fingerprints",
+            Domain::CheckReceipt => "check_receipt",
+            Domain::Approval => "approval",
+            Domain::Stop => "stop",
         }
     }
 }

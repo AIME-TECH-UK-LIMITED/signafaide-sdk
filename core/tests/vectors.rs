@@ -651,7 +651,7 @@ fn time_clamp_vectors() {
 fn every_tampered_pack_fails_at_its_check() {
     let v = vectors();
     let tampered = v["tampered"].as_array().unwrap();
-    assert_eq!(tampered.len(), 82, "one tampered pack per rule");
+    assert_eq!(tampered.len(), 84, "one tampered pack per rule");
     for id in v["check_ids"].as_array().unwrap() {
         assert!(tampered.iter().any(|t| t["check"] == *id), "no tampered pack for {id}");
     }
@@ -1157,6 +1157,7 @@ fn checks_envelopes_and_verifier_lines() {
                 checks: r["record"].get("checks"),
                 decision_seq: r["record"]["ref_seq"].as_u64(),
                 ruling: (!r["ruling"].is_null()).then_some(&r["ruling"]),
+                approval: None,
             })
             .collect();
         if let Some(j) = report::agent_checks(&items) {
@@ -1683,4 +1684,70 @@ fn hybrid_vectors() {
         v["pack"]["expect"]["signatures"],
         json!({"records_hybrid": 0, "records_classical_only": 4, "export": "classical_only"})
     );
+}
+
+/// Spec 1.3 (§12): the receipts section read back from `vectors.json` as an SDK reads it.
+#[test]
+fn receipts_section_from_the_file() {
+    use signafaide_core::checks::receipts::{self as rc, ToolSide};
+    let v = vectors();
+    let r = &v["spec_1_3"];
+    let (keys, _) = keyset::load(&r["check_receipts"]["keys"].to_string()).unwrap();
+    for c in r["check_receipts"]["cases"].as_array().unwrap() {
+        let revoked: Vec<String> = serde_json::from_value(c["revoked"].clone()).unwrap();
+        let agents: Option<Vec<String>> = serde_json::from_value(c["agents"].clone()).unwrap();
+        let seen: Vec<String> = serde_json::from_value(c["seen"].clone()).unwrap();
+        let side = ToolSide {
+            tool: c["tool"].as_str().unwrap(),
+            arguments: &c["arguments"],
+            agents: agents.as_deref(),
+            now_ms: time::parse(c["now"].as_str().unwrap()).unwrap(),
+            keys: &keys,
+            revoked: &revoked,
+        };
+        let pass = (!c["receipt"].is_null()).then_some(&c["receipt"]);
+        let got = rc::verify_receipt(pass, &side, &|h| seen.iter().any(|s| s == h));
+        assert_eq!(json!(got), c["expect"], "{}", c["name"]);
+    }
+    for a in r["args_hashes"].as_array().unwrap() {
+        assert_eq!(
+            rc::args_hash(a["args_salt"].as_str().unwrap(), &a["input"])
+                .unwrap()
+                .hex(),
+            a["args_hash"].as_str().unwrap()
+        );
+    }
+    for a in r["approvals"]["valid"].as_array().unwrap() {
+        rc::validate_approval(a).unwrap();
+    }
+    for a in r["approvals"]["invalid"].as_array().unwrap() {
+        assert!(rc::validate_approval(&a["value"]).is_err(), "{}", a["name"]);
+    }
+    for s in r["stops"]["valid"].as_array().unwrap() {
+        rc::validate_stop(&s["stop"]).unwrap();
+    }
+    for s in r["stops"]["invalid"].as_array().unwrap() {
+        assert!(rc::validate_stop(&s["value"]).is_err(), "{}", s["name"]);
+    }
+    for d in r["rule_sets"]["valid"].as_array().unwrap() {
+        checks::rules::RuleSet::parse(d).unwrap();
+    }
+    for d in r["rule_sets"]["invalid"].as_array().unwrap() {
+        assert!(checks::rules::RuleSet::parse(&d["rules"]).is_err(), "{}", d["name"]);
+    }
+    for g in r["rulings"]["cases"].as_array().unwrap() {
+        checks::ruling::validate(&g["ruling"]).unwrap();
+    }
+    for g in r["rulings"]["invalid"].as_array().unwrap() {
+        assert!(checks::ruling::validate(&g["ruling"]).is_err(), "{}", g["name"]);
+    }
+    for s in r["signatures"].as_array().unwrap() {
+        let d = match s["domain"].as_str().unwrap() {
+            "check_receipt" => Domain::CheckReceipt,
+            "approval" => Domain::Approval,
+            _ => Domain::Stop,
+        };
+        let h = Hash::from_hex(s["hash"].as_str().unwrap()).unwrap();
+        assert_eq!(hex::encode(sign::message(d, &h)), s["message_hex"].as_str().unwrap());
+    }
 }

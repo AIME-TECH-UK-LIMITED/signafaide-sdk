@@ -138,6 +138,10 @@ pub struct Report {
     /// Rules in words (§7, §10.5, spec 1.1): each valid rule set version of the pack's
     /// `rule_sets`, then each valid entry of its `local_rules`, in pack order.
     pub rules: Vec<RuleSetWords>,
+    /// Spec 1.3 (§12.2, §12.3): what people decided, from the pack's signed approvals and stop
+    /// records, in pack order (approvals by record, then stops). Written only when not empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<String>,
 }
 
 impl Report {
@@ -220,6 +224,9 @@ impl Report {
         }
         for line in self.rules_lines() {
             out.push(format!("rules: {line}"));
+        }
+        for line in &self.people {
+            out.push(format!("people: {line}"));
         }
         if let Some(s) = &self.signatures {
             out.push(format!("signatures: {}", s.line()));
@@ -906,6 +913,119 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         }
     }
 
+    // Spec 1.3 (§12.2): a person's decision on a held call, on the receipt of its decision.
+    let mut people: Vec<String> = Vec::new();
+    for x in &recs {
+        let rc = &x.r.receipt;
+        let item = format!("approval on {}", x.label);
+        let (a, sig) = match (&rc.approval, &rc.approval_sig) {
+            (None, None) => continue,
+            (Some(a), Some(s)) => (a, s),
+            _ => {
+                acc[5].fail(&item, "approval and approval_sig come together");
+                continue;
+            }
+        };
+        acc[5].checked += 1;
+        if let Err(e) = crate::checks::receipts::validate_approval(a) {
+            acc[5].fail(&item, e);
+            continue;
+        }
+        let Ok(ah) = crate::hash::hash_json(a) else {
+            acc[5].fail(&item, "the approval cannot be hashed");
+            continue;
+        };
+        let at = a["time"].as_str().unwrap_or_default();
+        if !keys.any(Domain::Approval, &ah, sig, at) {
+            acc[5].fail(
+                &item,
+                format!("approval_sig does not verify with a service key active at {at}"),
+            );
+        }
+        let e = &x.r.envelope;
+        if a["record_hash"].as_str() != Some(rc.record_hash.hex().as_str())
+            || a["batch_hash"].as_str() != Some(rc.batch_hash.hex().as_str())
+            || a["project"].as_str() != Some(e.project.as_str())
+            || a["env"].as_str() != Some(e.env.as_str())
+            || a["agent"].as_str() != Some(e.agent.as_str())
+            || a["tool"].as_str() != Some(e.name.as_str())
+        {
+            acc[5].fail(
+                &item,
+                "the approval names another record, batch, project, env, agent or tool than its receipt",
+            );
+        }
+        let held_at = rc
+            .ruling
+            .as_ref()
+            .filter(|g| g["basis"] == "hold")
+            .and_then(|g| g["server_time"].as_str())
+            .and_then(|t| crate::time::parse(t).ok());
+        match (held_at, crate::time::parse(at)) {
+            (Some(h), Ok(t)) if t >= h && t <= h + crate::checks::receipts::HOLD_MS => {
+                let who = format!(
+                    "{} ({})",
+                    a["by"]["person"].as_str().unwrap_or_default(),
+                    a["by"]["role"].as_str().unwrap_or_default()
+                );
+                let verb = if a["decision"] == "approve" {
+                    "approved"
+                } else {
+                    "rejected"
+                };
+                people.push(format!("held call {verb} by {who} at {at}: {}", x.label));
+            }
+            (None, _) => acc[5].fail(
+                &item,
+                "an approval is only on the receipt of a decision ruled with basis hold",
+            ),
+            _ => acc[5].fail(
+                &item,
+                "the approval's time is not within HOLD_MS (15 minutes) of the held ruling",
+            ),
+        }
+    }
+    // Spec 1.3 (§12.3): the emergency stop records of the project and env, each signed.
+    for (i, st) in pack.stops.iter().flatten().enumerate() {
+        let item = format!("stops[{i}]");
+        acc[5].checked += 1;
+        let ok_shape = st
+            .as_object()
+            .is_some_and(|o| o.len() == 2 && o.contains_key("stop") && o.get("stop_sig").is_some_and(Value::is_string));
+        if !ok_shape {
+            acc[5].fail(&item, "a stops entry is {stop, stop_sig}");
+            continue;
+        }
+        let s = &st["stop"];
+        if let Err(e) = crate::checks::receipts::validate_stop(s) {
+            acc[5].fail(&item, e);
+            continue;
+        }
+        if s["project"].as_str() != Some(pack.project.as_str()) || s["env"].as_str() != Some(pack.env.as_str()) {
+            acc[5].fail(&item, "the stop record names another project or env than the pack");
+        }
+        let at = s["time"].as_str().unwrap_or_default();
+        let signed = crate::hash::hash_json(s)
+            .is_ok_and(|h| keys.any(Domain::Stop, &h, st["stop_sig"].as_str().unwrap_or_default(), at));
+        if !signed {
+            acc[5].fail(
+                &item,
+                format!("stop_sig does not verify with a service key active at {at}"),
+            );
+            continue;
+        }
+        let whom = match s["agent"].as_str() {
+            Some(a) => format!("agent {a}"),
+            None => "the project".to_string(),
+        };
+        people.push(format!(
+            "emergency stop {} for {whom} by {} ({}) at {at}",
+            if s["stop"] == true { "on" } else { "lifted" },
+            s["by"]["person"].as_str().unwrap_or_default(),
+            s["by"]["role"].as_str().unwrap_or_default()
+        ));
+    }
+
     // 7. batch chain: links, and server_time never going back
     let mut by_seq: BTreeMap<u64, (Hash, &Batch)> = BTreeMap::new();
     for ((seq, hash), rc) in &batches {
@@ -1478,6 +1598,7 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
                     checks: x.r.envelope.checks.as_ref(),
                     decision_seq: x.r.envelope.reference.and_then(|h| seq_of.get(&h).copied()),
                     ruling: x.r.receipt.ruling.as_ref(),
+                    approval: x.r.receipt.approval.as_ref(),
                 })
                 .collect();
             checks_report::agent_checks(&items).map(|c| (agent.to_string(), c))
@@ -1561,6 +1682,7 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         tool_checks,
         rules: words,
         signatures: Some(signatures),
+        people,
     })
 }
 
@@ -1897,6 +2019,7 @@ fn malformed(why: String, independent: Independent) -> Report {
         tool_checks: BTreeMap::new(),
         rules: vec![],
         signatures: None,
+        people: vec![],
     }
 }
 

@@ -1144,6 +1144,9 @@ def wire_record(rec: dict, store_content: bool) -> dict:
     if "disclosed" in rec and "disclosed_salt" in rec:
         out["disclosed"] = rec["disclosed"]
         out["disclosed_salt"] = rec["disclosed_salt"]
+    # Spec 1.3 (§12.1): the hash of a strict call's arguments, so the witness can issue a check receipt.
+    if "args_hash" in rec:
+        out["args_hash"] = rec["args_hash"]
     return out
 
 

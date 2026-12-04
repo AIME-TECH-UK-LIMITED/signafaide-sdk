@@ -553,6 +553,8 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
                 ruling: None,
                 ruling_sig: None,
                 ruling_error: None,
+                approval: None,
+                approval_sig: None,
             });
         }
         batches.push((batch, bh, bsig));
@@ -684,6 +686,7 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
         anchors: vec![serde_json::to_value(&anchor).unwrap()],
         rule_sets: None,
         local_rules: None,
+        stops: None,
         export_sig: String::new(),
     })
     .unwrap();
@@ -1015,6 +1018,8 @@ pub fn tampered_packs() -> Vec<(&'static str, &'static str, Value, Inputs)> {
         // Tool-call checks (§2.8, §3.5, §7 checks 1, 6, 8 and 12).
         ("schema", "a decision's checks.result is not the strongest of its entries (signed as written)", checks_vectors::checks_pack(PackTamper::BadChecks), none()),
         ("batch_sig", "a ruling was changed to block after the witness signed it", checks_vectors::checks_pack(PackTamper::RulingChanged), none()),
+        ("batch_sig", "spec 1.3: a person's approval of a held call was changed to a rejection after the witness signed it", checks_vectors::checks_pack(PackTamper::HeldApprovalChanged), none()),
+        ("head_sig", "spec 1.3: an emergency stop record was dropped from the pack after the export was signed", checks_vectors::checks_pack(PackTamper::HeldStopDropped), none()),
         ("batch_sig", "a ruling was copied onto the receipt of the outcome, which did not ask for one", {
             let mut p = checks_vectors::checks_pack(PackTamper::Valid);
             let (g, sig) = (p["records"][0]["receipt"]["ruling"].clone(), p["records"][0]["receipt"]["ruling_sig"].clone());
@@ -1266,6 +1271,7 @@ pub fn variants() -> Vec<(&'static str, Value, Inputs)> {
         ("tool-call checks: the pack an auditor link gives, without the disclosed values", checks_vectors::checks_pack(PackTamper::NoDisclosed), none()),
         ("spec 1.1: the local rules the decision names, added by the client, shown in words", checks_vectors::checks_pack(PackTamper::LocalRules), none()),
         ("spec 1.1: rule set version 3 with On and Calibrating rules and an exception; the ruling names a Calibrating rule that would have blocked", checks_vectors::checks_pack(PackTamper::Calibrating), none()),
+        ("spec 1.3: a call held by rule set version 3, approved by a person, its outcome (approved), and the project's emergency stop records", checks_vectors::checks_pack(PackTamper::Held), none()),
     ];
     out.extend(hybrid_variants());
     out
@@ -1611,6 +1617,10 @@ fn expected(report: &verify::Report) -> Value {
     // Spec 1.2: the signature kinds, and their line.
     out["signatures"] = json!(report.signatures);
     out["signatures_line"] = json!(report.signatures.as_ref().map(|s| s.line()));
+    // Spec 1.3: what people decided (approvals of held calls, emergency stops), when the pack has any.
+    if !report.people.is_empty() {
+        out["people_lines"] = json!(report.people);
+    }
     out
 }
 
@@ -2022,6 +2032,7 @@ pub fn generate() -> Value {
     // Added here, not inside the macro above, which is at its expansion limit.
     out["tool_names"] = json!(tool_name_cases());
     out["checks"] = checks_vectors::generate();
+    out["spec_1_3"] = checks_vectors::receipts_section();
     out["key_lifecycle"] = key_lifecycle(&out);
     out["hybrid"] = hybrid_section();
     out["calls"] = calls_cases();

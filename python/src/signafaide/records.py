@@ -52,9 +52,9 @@ RECEIPT_FIELDS = {
     "head_sig",
 }
 #: A receipt's optional fields: the witness's ruling on a strict decision (§3.4, §3.5).
-RECEIPT_OPTIONAL = {"ruling", "ruling_sig", "ruling_error"}
+RECEIPT_OPTIONAL = {"ruling", "ruling_sig", "ruling_error", "approval", "approval_sig"}
 #: A signed record's optional fields besides ``receipt``: the content (§2.3) and the values a strict call disclosed (§2.3, §10.4).
-RECORD_OPTIONAL = ("content", "salt", "disclosed", "disclosed_salt")
+RECORD_OPTIONAL = ("content", "salt", "disclosed", "disclosed_salt", "args_hash")
 BATCH_FIELDS = {"v", "project", "env", "seq", "prev", "root", "size", "server_time", "drand"}
 HEAD_FIELDS = {"project", "env", "agent", "seq", "record_hash", "server_time"}
 DRAND_FIELDS = {"chain", "round", "randomness", "signature"}
@@ -246,6 +246,8 @@ def record_errors(rec: Any) -> list:
         isinstance(rec["disclosed_salt"], str) and SALT_RE.match(rec["disclosed_salt"])
     ):
         errs.append("disclosed_salt must be 32 lowercase hex")
+    if "args_hash" in rec and not (isinstance(rec["args_hash"], str) and HEX64.match(rec["args_hash"])):
+        errs.append("args_hash must be 64 lowercase hex")
     if not isinstance(rec.get("key_id"), str) or not KEY_ID_RE.match(rec["key_id"]):
         errs.append("key_id must be 16 lowercase hex")
     if not sig_shape_ok(rec.get("sig")):
@@ -276,6 +278,7 @@ def make_record(
     checks: Optional[dict] = None,
     disclosed: Optional[dict] = None,
     disclosed_salt: Optional[str] = None,
+    args_hash: Optional[str] = None,
 ) -> dict:
     """Build and sign ``{envelope, key_id, sig, content, salt}``: the content hash is salted with
     ``salt``, a fresh random one unless given (SPEC §2.1). Raises ValueError on a bad envelope or
@@ -307,14 +310,19 @@ def make_record(
         "content": content,
         "salt": salt,
     }
-    return with_disclosed(rec, disclosed, disclosed_salt)
+    return with_disclosed(rec, disclosed, disclosed_salt, args_hash)
 
 
-def with_disclosed(rec: dict, disclosed: Optional[dict], disclosed_salt: Optional[str]) -> dict:
-    """*rec* with the values its strict call disclosed and their own salt (§2.3), when any."""
+def with_disclosed(
+    rec: dict, disclosed: Optional[dict], disclosed_salt: Optional[str], args_hash: Optional[str] = None
+) -> dict:
+    """*rec* with the values its strict call disclosed and their own salt (§2.3), when any, and
+    the hash of its arguments (spec 1.3, §12.1), which asks the witness for a check receipt."""
     if disclosed is not None and disclosed_salt is not None:
         rec["disclosed"] = disclosed
         rec["disclosed_salt"] = disclosed_salt
+    if args_hash is not None:
+        rec["args_hash"] = args_hash
     return rec
 
 
@@ -334,6 +342,7 @@ def make_draft(
     checks: Optional[dict] = None,
     disclosed: Optional[dict] = None,
     disclosed_salt: Optional[str] = None,
+    args_hash: Optional[str] = None,
 ) -> dict:
     """A draft (§8) for a chain whose project is not known yet (no API key, or the key's
     project not learned): the envelope without project and env, signed by the agent's key
@@ -366,7 +375,7 @@ def make_draft(
         "salt": salt,
         "store_content": store_content,
     }
-    return with_disclosed(draft, disclosed, disclosed_salt)
+    return with_disclosed(draft, disclosed, disclosed_salt, args_hash)
 
 
 def draft_errors(rec: Any) -> list:
@@ -465,6 +474,7 @@ def sign_draft(
         checks=d.get("checks"),
         disclosed=draft.get("disclosed"),
         disclosed_salt=draft.get("disclosed_salt"),
+        args_hash=draft.get("args_hash"),
     )
 
 

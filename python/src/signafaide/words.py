@@ -113,7 +113,9 @@ _PER = {"agent": "by the same agent", "tool": "to the same tool", "agent_tool": 
 
 def rule_words(r: dict) -> str:
     """A rule in words, without its state: ``Block approve_payout when amount is above 1,000``."""
-    action = "Block" if r["action"] == "block" else "Allow"
+    action = {"block": "Block", "hold": "Hold"}.get(r["action"], "Allow")
+    # Spec 1.3 (§12.2): `Hold <tools><agents> for a person's approval<when><except>`.
+    held = " for a person's approval" if r["action"] == "hold" else ""
     tools = "any tool" if r["tools"] is None else _either(list(r["tools"]))
     agents = ""
     if r["agents"] is not None:
@@ -129,7 +131,7 @@ def rule_words(r: dict) -> str:
     when = f" when {' and '.join(parts)}" if parts else ""
     xs = r.get("exceptions") or []
     except_ = f", except when {' or '.join(exception_words(x) for x in xs)}" if xs else ""
-    return f"{action} {tools}{agents}{when}{except_}"
+    return f"{action} {tools}{agents}{held}{when}{except_}"
 
 
 def default_words(action: str) -> str:

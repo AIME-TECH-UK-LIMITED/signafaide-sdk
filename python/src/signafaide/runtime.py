@@ -502,6 +502,7 @@ class Recorder:
         checks: Optional[dict] = None,
         disclosed: Optional[dict] = None,
         disclosed_salt: Optional[str] = None,
+        args_hash: Optional[str] = None,
     ) -> dict:
         """Sign and chain one record locally (synchronous, no network) and queue it for
         shipping. The chain is this API key's ``<project>/<env>/<agent>`` (§8); while the key's
@@ -509,6 +510,8 @@ class Recorder:
         checks found (§2.8); *disclosed* and *disclosed_salt* the values a strict call sends the
         witness (§2.3)."""
         extra = {"checks": checks, "disclosed": disclosed, "disclosed_salt": disclosed_salt}
+        if args_hash is not None:
+            extra["args_hash"] = args_hash
         return self.write_run([(kind, name, content, ref, extra)], agent=agent, store_content=store_content)[0]
 
     def write_run(
