@@ -20,6 +20,7 @@ import type { Recorder } from "./runtime.js";
 import { VERSION } from "./version.js";
 import { REFUSED_PREFIX, RETRY_PREFIX, UNKNOWN_PREFIX } from "./calls.js";
 import { fieldWords, numberWords, ruleWords, stateWord } from "./words.js";
+import { trimTrailingSlashes } from "./slashes.js";
 
 type Json = Record<string, any>;
 
@@ -942,7 +943,7 @@ const HOSTED = ["https://api.signafaide.co.uk", "https://signafaide.co.uk"];
  * witness it passes no --keys: signafaide-verify uses the keys pinned in it and checks them
  * against the published list. A self-hosted witness's keys come from that witness. */
 export function auditorCommands(witness: string, agentKeys: string, extra = ""): string[] {
-  const base = witness.replace(/\/+$/, "");
+  const base = trimTrailingSlashes(witness);
   const keys = HOSTED.includes(base) ? "" : ` --keys ${base}/.well-known/signafaide-keys.json`;
   const args = `pack.json${keys} --agent-keys ${agentKeys} --head head.json${extra}`;
   return [`npx signafaide-verify@${VERSION} ${args}`, `uvx signafaide-verify@${VERSION} ${args}`];

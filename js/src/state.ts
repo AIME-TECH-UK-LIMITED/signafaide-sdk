@@ -46,6 +46,7 @@ import {
   type Receipt,
   type SignedRecord,
 } from "./records.js";
+import { trimSlashes } from "./slashes.js";
 
 const MARKERS = [".git", "pyproject.toml", "package.json"];
 /** A shipped chain file larger than this rolls into a sealed segment (SIGNAFAIDE_SEGMENT_BYTES). */
@@ -1240,6 +1241,10 @@ export class State {
     const heads = this.heads();
     for (const sh of signed) {
       const { project = "", env = "", agent } = sh.head ?? ({} as SignedHead["head"]);
+      // Names come from the witness or a shared file: never let one name an object's prototype.
+      if (project === "__proto__" || env === "__proto__" || agent === "__proto__") continue;
+      if (project === "constructor" || env === "constructor" || agent === "constructor") continue;
+      if (project === "prototype" || env === "prototype" || agent === "prototype") continue;
       const slot = ((heads[project] ??= {})[env] ??= {});
       const old = slot[agent]?.head;
       if (old && (sh.head.seq ?? 0) < (old.seq ?? 0)) {
@@ -1269,6 +1274,10 @@ export class State {
         const doc = readJson<Record<string, Record<string, Record<string, SignedHead>>>>(file) ?? {};
         for (const sh of signed) {
           const { project = "", env = "", agent } = sh.head ?? ({} as SignedHead["head"]);
+          // Names come from the witness or a shared file: never let one name an object's prototype.
+          if (project === "__proto__" || env === "__proto__" || agent === "__proto__") continue;
+          if (project === "constructor" || env === "constructor" || agent === "constructor") continue;
+          if (project === "prototype" || env === "prototype" || agent === "prototype") continue;
           const slot = ((doc[project] ??= {})[env] ??= {});
           if ((slot[agent]?.head?.seq ?? 0) <= (sh.head.seq ?? 0)) slot[agent] = sh;
         }
@@ -1448,8 +1457,8 @@ function writeJson(p: string, value: unknown): void {
 
 export function ensureGitignore(p: string, entry: string): void {
   const text = fs.existsSync(p) ? fs.readFileSync(p, "utf8") : "";
-  const bare = entry.replace(/^\/+|\/+$/g, "");
-  if (text.split(/\r?\n/).some((l) => l.trim().replace(/^\/+|\/+$/g, "") === bare)) return;
+  const bare = trimSlashes(entry);
+  if (text.split(/\r?\n/).some((l) => trimSlashes(l.trim()) === bare)) return;
   fs.writeFileSync(p, text + (text && !text.endsWith("\n") ? "\n" : "") + entry + "\n");
 }
 

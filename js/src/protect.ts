@@ -33,6 +33,7 @@ import {
 import { lineDiff } from "./source.js";
 import { NOTE_QUESTION, noteWhat, offerNote } from "./agents.js";
 import { riskOf } from "./ci-check.js";
+import { trimTrailingSlashes } from "./slashes.js";
 
 type Json = Record<string, any>;
 
@@ -528,7 +529,7 @@ export function addLink(tools: string, agent: string, r: Json): string | null {
   });
   const text = [rule(true), rule(false)].map((x) => JSON.stringify(x)).find((x) => x.length <= ADD_LINK_MAX);
   if (!text) return null;
-  return `${tools.replace(/\/+$/, "")}/${encodeURIComponent(agent)}/${encodeURIComponent(tool)}?add=${encodeURIComponent(text)}`;
+  return `${trimTrailingSlashes(tools)}/${encodeURIComponent(agent)}/${encodeURIComponent(tool)}?add=${encodeURIComponent(text)}`;
 }
 
 /** Where a person adds the rules of a project an API key cannot save them in: the witness says it
@@ -556,7 +557,7 @@ export async function addInConsole(rec: Recorder, rules: Json[]): Promise<string
     try {
       const u = new URL(link);
       return (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password
-        ? u.href.replace(/\/+$/, "")
+        ? trimTrailingSlashes(u.href)
         : null;
     } catch {
       return null;

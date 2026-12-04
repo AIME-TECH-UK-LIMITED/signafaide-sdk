@@ -2,6 +2,7 @@
 
 import { HEADER, clientHeader } from "./telemetry.js";
 import { VERSION } from "./version.js";
+import { trimTrailingSlashes } from "./slashes.js";
 
 /** The hosted witness. Configurable with SIGNAFAIDE_URL (a self-hosted witness, or a local dev
  * server such as http://127.0.0.1:7474); a release test fails if this is ever a loopback address. */
@@ -14,7 +15,7 @@ export const HOSTED_CONSOLE = "https://signafaide.co.uk";
 /** A witness URL as the SDK uses it: trimmed, without a trailing slash, and the hosted console's
  * origin read as the hosted witness (`DEFAULT_URL`), so either address names the same witness. */
 export function witnessUrl(u: string): string {
-  const t = u.trim().replace(/\/+$/, "");
+  const t = trimTrailingSlashes(u.trim());
   const l = t.toLowerCase();
   return l === HOSTED_CONSOLE || l === DEFAULT_URL ? DEFAULT_URL : t;
 }
@@ -154,7 +155,7 @@ export class Client {
     clientId?: string,
     opts: { transport?: Transport; signal?: AbortSignal; timeoutLabel?: string } = {},
   ) {
-    this.url = url.replace(/\/+$/, "");
+    this.url = trimTrailingSlashes(url);
     // The coding agent is detected only at set-up time (init, agent setup), never per request.
     this.clientId = clientId ?? clientHeader({});
     this.transport = opts.transport ?? fetchTransport;

@@ -84,7 +84,7 @@ def test_init_says_why_and_how_long_and_the_others_repeat_it(cli, project, servi
     assert out[3].startswith("By creating a sandbox you agree")
 
     code, out, _ = cli("init")  # again: the key is there
-    assert out[-3].startswith("key found (sfa_test_0000...); claim the sandbox at http") and out[-2:] == [
+    assert out[-3].startswith("key found (sfa_test_...); claim the sandbox at http") and out[-2:] == [
         WHY,
         left(30, at),
     ]
@@ -162,7 +162,7 @@ def test_claimed_is_done_with_no_countdown(cli, service, box):
         "expires_at": None,
         "days_left": None,
     }
-    assert cli("init")[1] == [f"key found (sfa_test_0000...); {DONE}"]
+    assert cli("init")[1] == [f"key found (sfa_test_...); {DONE}"]
 
 
 def test_expired_says_what_happens_and_how_to_carry_on(cli, project, service, box):

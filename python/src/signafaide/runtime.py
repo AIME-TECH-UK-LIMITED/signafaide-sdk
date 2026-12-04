@@ -282,9 +282,8 @@ class Recorder:
             if not self._told_bad_key and not self.quiet:
                 self._told_bad_key = True
                 log.warning(
-                    "signafaide: SIGNAFAIDE_API_KEY (%s...) is not a signafAIde key (sfa_test_ or sfa_live_ and 32 letters or digits); "
-                    "nothing is sent and records stay on this machine. Fix it or remove it.",
-                    k[:8],
+                    "signafaide: SIGNAFAIDE_API_KEY is not a signafAIde key (sfa_test_ or sfa_live_ and 32 letters or digits); "
+                    "nothing is sent and records stay on this machine. Fix it or remove it."
                 )
             return None
         return k
@@ -376,7 +375,7 @@ class Recorder:
         raw = self.raw_api_key
         if raw and not API_KEY_RE.match(raw):
             raise SignafaideError(
-                f"SIGNAFAIDE_API_KEY ({raw[:8]}...) is not a signafAIde key (sfa_test_ or sfa_live_ and 32 letters or digits): "
+                "SIGNAFAIDE_API_KEY is not a signafAIde key (sfa_test_ or sfa_live_ and 32 letters or digits): "
                 "fix it, or remove it to create a sandbox.",
                 code="invalid_key",
             )

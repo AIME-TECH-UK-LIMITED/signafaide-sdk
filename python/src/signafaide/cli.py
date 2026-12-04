@@ -49,7 +49,13 @@ def _recorder() -> runtime.Recorder:
 
 
 def _mask(key: Optional[str]) -> str:
-    return f"{key[:13]}..." if key else "none"
+    """The kind of key, never any of its secret part (it goes to terminals and CI logs)."""
+    if not key:
+        return "none"
+    for kind in ("sfa_test_", "sfa_live_", "sfa_user_"):
+        if key.startswith(kind):
+            return kind + "..."
+    return "set, not a signafAIde key"
 
 
 def _site(url: str) -> str:

@@ -169,6 +169,25 @@ describe("local state", () => {
     expect(Object.keys(st.chainHeads())).toEqual([C]);
   });
 
+  it("never lets a head's names reach an object's prototype", () => {
+    const st = State.discover();
+    st.ensure();
+    const h = (project: string, env: string, agent: string) => ({
+      head: { project, env, agent, seq: 1, polluted: true } as any,
+      head_sig: "x",
+    });
+    for (const [p, e, a] of [
+      ["__proto__", "test", "bot"],
+      ["prj_01JC0000000000000000000000", "__proto__", "bot"],
+      ["prj_01JC0000000000000000000000", "test", "__proto__"],
+      ["constructor", "prototype", "bot"],
+    ])
+      expect(st.updateHeads([h(p, e, a)])).toEqual([]);
+    expect(({} as any).test).toBeUndefined();
+    expect(({} as any).bot).toBeUndefined();
+    expect(Object.keys(st.heads())).toEqual([]);
+  });
+
   it("appends to .env without touching other lines", () => {
     const env = path.join(ctx.root, ".env");
     fs.writeFileSync(env, "# c\nOTHER='x y'\nexport A=1");

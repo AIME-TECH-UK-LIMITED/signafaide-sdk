@@ -93,6 +93,7 @@
     "@traceloop/instrumentation-langchain": "^0.27.0",
     "@types/node": "^20.19.0",
     "ai": "^7.0.173",
+    "fast-check": "^4.10.3",
     "langchain": "^1.6.6",
     "prettier": "^3.3.3",
     "tsup": "^9.0.0",
@@ -120,5 +121,8 @@
     "signing",
     "mcp",
     "opentelemetry"
-  ]
+  ],
+  "overrides": {
+    "tar": "7.5.24"
+  }
 }
