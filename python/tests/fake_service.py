@@ -74,6 +74,8 @@ class FakeService:
         self.rule_items = {}  # project -> [{rules, sig, service_key_id}], oldest first
         self.list_updates = []  # [{list, sig, service_key_id}]
         self.list_entries = []
+        self.held: dict = {}
+        self.check_receipts: dict = {}
         self.served_version = None  # GET /v1/rules answers this version, when set (rulings use the newest)
         self.rules_fetches = []  # (version query, If-None-Match) of every GET /v1/rules
         self.no_ruling = False  # a witness that does not rule: receipts without a ruling
@@ -376,6 +378,11 @@ class FakeService:
                     f"Agent '{agent}' is not registered in this project and env: call POST /v1/agents first.",
                 )
             return err(404, "not_found", "This agent has no records.")
+        if method == "GET" and path.startswith("/v1/approvals/"):
+            h = self.held.get(path.rsplit("/", 1)[1])
+            if h is None:
+                return err(404, "not_found", "not a held call")
+            return 200, h.get("answer") or {"status": "pending", "until": now(), "interval": 1}
         if method == "GET" and path.startswith("/v1/records/"):
             got = prj["records"].get(path.rsplit("/", 1)[1])
             return (
@@ -574,11 +581,67 @@ class FakeService:
                     elif not self.no_ruling:
                         g = self.rule(prj, r, rc)
                         rc["ruling"], rc["ruling_sig"] = g, self.key.sign("ruling", hash_json(g))
+                        # Spec 1.3: a check receipt for an allowed call that sent args_hash (on the
+                        # POST answer only, §12.1); a held call waits for ``decide`` (§12.2).
+                        if g["ruling"] == "allow" and isinstance(r.get("args_hash"), str):
+                            self.check_receipts[hashes[i]] = self._check_receipt(r, rc, g["server_time"], None)
+                        if g["basis"] == "hold" and g["mode"] == "enforce" and isinstance(r.get("args_hash"), str):
+                            self.held[hashes[i]] = {"r": r, "rc": rc, "status": "pending"}
                 prj["records"][hashes[i]] = (r, rc)
                 prj["used"] += 1
         for r in records:
-            receipts.append(prj["records"][record_hash(r)][1])
+            h = record_hash(r)
+            receipts.append({**prj["records"][h][1], **self.check_receipts.get(h, {})})
         return 200, {"receipts": receipts, "heads": heads}
+
+    # --- spec 1.3: check receipts and held calls ------------------------------------
+
+    def _check_receipt(self, r, rc, issued, approval):
+        from signafaide.verifier import _epoch_ms, _fmt
+
+        ch = r["envelope"]["checks"]
+        cr = {
+            "v": 1,
+            "record_hash": rc["record_hash"],
+            "batch_hash": rc["batch_hash"],
+            "project": r["envelope"]["project"],
+            "env": r["envelope"]["env"],
+            "agent": r["envelope"]["agent"],
+            "key_id": r["key_id"],
+            "tool": r["envelope"]["name"],
+            "args_hash": r["args_hash"],
+            "disclosed": ch["disclosed"],
+            "disclosed_hash": ch["disclosed_hash"],
+            "issued": issued,
+            "expires": _fmt(_epoch_ms(issued) + 300_000),
+            "approval": approval,
+        }
+        return {"check_receipt": cr, "check_receipt_sig": self.key.sign("check_receipt", hash_json(cr))}
+
+    def decide(self, rh, decision, role="admin", person="usr_7"):
+        """A person decides a held call (tests)."""
+        h = self.held[rh]
+        a = {
+            "v": 1,
+            "record_hash": rh,
+            "batch_hash": h["rc"]["batch_hash"],
+            "project": h["r"]["envelope"]["project"],
+            "env": h["r"]["envelope"]["env"],
+            "agent": h["r"]["envelope"]["agent"],
+            "tool": h["r"]["envelope"]["name"],
+            "args_hash": h["r"]["args_hash"],
+            "decision": decision,
+            "by": {"person": person, "role": role},
+            "time": now(),
+        }
+        h["status"] = "approved" if decision == "approve" else "rejected"
+        h["answer"] = {
+            "status": h["status"],
+            "approval": a,
+            "approval_sig": self.key.sign("approval", hash_json(a)),
+            "service_key_id": self.key.key_id,
+            **(self._check_receipt(h["r"], h["rc"], a["time"], hash_json(a)) if decision == "approve" else {}),
+        }
 
     # --- tool-call checks -----------------------------------------------------
 
@@ -596,6 +659,7 @@ class FakeService:
         set_id="rs_01JD2K8Z5X3V7N2M4K6H8G0F1A",
         fingerprint_exceptions=None,
         protect=None,
+        stop=None,
     ):
         """Publish a new rule set version for the key's project (§10)."""
         prj = self.projects[api_key]
@@ -621,6 +685,8 @@ class FakeService:
             doc["fingerprint_exceptions"] = fingerprint_exceptions
         if protect is not None:
             doc["protect"] = protect
+        if stop is not None:
+            doc["stop"] = stop
         item = {"rules": doc, "sig": self.key.sign("rules", hash_json(doc)), "service_key_id": self.key.key_id}
         items.append(item)
         return item
@@ -727,7 +793,9 @@ class FakeService:
             mode, rules = doc["mode"], {"set": doc["set"], "version": doc["version"], "hash": hash_json(doc)}
             client = next((x for x in ch["rules"] if x["set"] == doc["set"]), None)
             missing = [p for p in C.needed_fields(doc, env["agent"], env["name"]) if p not in ch["disclosed"]]
-            if client is not None and client["version"] > doc["version"]:
+            if C.stop_codes(doc, env["agent"]):
+                res = {"result": "block", "basis": "stop", "matched": []}
+            elif client is not None and client["version"] > doc["version"]:
                 res = {"result": "block", "basis": "rules_version", "matched": []}
             elif missing:
                 res = {"result": "block", "basis": "fields_missing", "matched": []}
@@ -747,7 +815,10 @@ class FakeService:
             "record_hash": rc["record_hash"],
             "batch_hash": rc["batch_hash"],
             "server_time": rc["batch"]["server_time"],
-            "ruling": res["result"] if mode == "enforce" else "allow",
+            # A hold is ruled block (§12.2); a stop blocks in watch mode too (§12.3).
+            "ruling": "block"
+            if res["basis"] == "stop"
+            else ({"hold": "block"}.get(res["result"], res["result"]) if mode == "enforce" else "allow"),
             "mode": mode,
             "basis": res["basis"],
             "matched": res["matched"],
@@ -757,9 +828,9 @@ class FakeService:
             "reason": f"{res['result'].capitalize()}ed ({res['basis']}).",
         }
         if mode == "watch":
-            g["enforce_ruling"] = res["result"]
+            g["enforce_ruling"] = "block" if res["result"] == "hold" else res["result"]
         # Spec 1.1: what else the evaluation found, each only when not empty.
-        if res["basis"] in ("error", "rule", "default"):
+        if res["basis"] in ("error", "rule", "hold", "default"):
             for k in ("would_block", "not_calibrated", "excepted"):
                 if res.get(k):
                     g[k] = res[k]

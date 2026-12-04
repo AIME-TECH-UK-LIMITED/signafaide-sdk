@@ -206,6 +206,18 @@ declareTools(Object.keys(tools), { agent: "payout-bot" });
 
 Older code wrote `record(fn, { strict: true })`: it still works, and asks the witness as `protect(fn)` does. The decision is shipped first, and the function runs only after the witness has returned its receipt and ruling. If the service can't be reached or refuses the record, or there is no API key (`no_key`), the call rejects and the function does not run. Agent frameworks often turn a tool's error into a failed tool call and print nothing, so the first time a protected tool is refused in a process the SDK writes one warning line to stderr with the tool's name and the fix.
 
+## Check receipts: the tool checks too
+
+When the witness allows a protected call it signs a check receipt for that agent, tool and exact arguments, valid 5 minutes, usable once. Wrap the tool function with `requireReceipt`, inside `protect`, and the tool itself refuses a call that skipped the check or changed an argument after it:
+
+```ts
+import { protect, requireReceipt } from "signafaide";
+
+const approvePayout = protect(requireReceipt(async (p: { amount: number; payee: string }) => { /* ... */ }));
+```
+
+A refused call throws `ReceiptRefused` (`code` `receipt_refused`, `reason` such as `missing` or `other_arguments`). Receipts need strict mode with the witness reachable. In an MCP server, `receiptGuard("approve_payout", handler)` reads the receipt from the request's `_meta`; the gateway adds it to every protected call it forwards. A rule whose action is `hold` makes a protected call wait up to 15 minutes for a person to approve it in the console; the console's emergency stop blocks every protected tool. See https://signafaide.co.uk/docs/receipts and https://signafaide.co.uk/docs/approvals-and-stop.
+
 ## Calls with uncertain outcomes
 
 A payment or email tool can be called, time out, and leave you not knowing whether it acted. Give the tool `idempotency` and each call records its idempotency key and its state (spec §2.9):
