@@ -4,7 +4,12 @@ Notable changes to the signafAIde SDK: the TypeScript and Python packages, the M
 Every release shares one version number and is a git tag; changes to the spec (`spec/SPEC.md`) are noted with the release that made them.
 Records and packs written by a version verify with that version and later ones, unless an entry says otherwise.
 
-## v0.7.0 (2026-12-09)
+## Unreleased
+
+- TypeScript verifier: an agent-keys document or pack whose `format` is not a string (for example an object with a broken `toString`) is refused with its usual message instead of crashing with a TypeError. Found by the new fuzz test.
+- The GitHub Action's default version is 0.7.0 (it said 0.6.0 in this repository's copy; the published action v0.7.0 was already right), and the release check now covers it.
+
+## v0.7.0 (2026-12-04)
 
 Spec 1.3: checks an agent cannot skip (`spec/SPEC.md` §12). Records stay `v: 1`, and records and packs written by 0.6.x verify with 0.7.0 unchanged. It is not purely additive: once a project's rule set has an emergency stop on, or a tool definition a person approved (`reviewed`), SDKs before 0.7.0 refuse its versions, keep the version they hold and take no rule update until they are updated (a version with no stop on and no review has neither key, so they keep working until then). A pack that holds anything new (a held call's approval, an emergency stop record, a ruling with basis `hold` or `stop`, a `stop` check entry, a 1.3 `found` code, an outcome ruling `approved`) needs a 0.7.0 verifier. 0.7.0 replaces 0.6.1, which was not published.
 

@@ -602,12 +602,22 @@ export function manifestFormat(entries: { pq_public_key?: string }[]): string {
   return entries.some((e) => "pq_public_key" in e) ? AGENT_KEYS_FORMAT_2 : AGENT_KEYS_FORMAT;
 }
 
+/** An untrusted value in a message: a string as it is, anything else as JSON (never its own toString). */
+export function shown(v: unknown): string {
+  if (typeof v === "string") return v;
+  try {
+    return JSON.stringify(v) ?? String(typeof v);
+  } catch {
+    return typeof v;
+  }
+}
+
 /** Problems with an agent-key manifest (§2.5), self-signatures included. */
 export function manifestErrors(doc: any): string[] {
   if (!sameKeys(doc, ["format", "keys"]) || !Array.isArray(doc.keys))
     return ['agent keys must be {"format": "signafaide-agent-keys/1", "keys": [...]}'];
   if (doc.format !== AGENT_KEYS_FORMAT && doc.format !== AGENT_KEYS_FORMAT_2)
-    return [`format is '${doc.format}', expected '${AGENT_KEYS_FORMAT}' or '${AGENT_KEYS_FORMAT_2}'`];
+    return [`format is '${shown(doc.format)}', expected '${AGENT_KEYS_FORMAT}' or '${AGENT_KEYS_FORMAT_2}'`];
   const base = ["agent", "key_id", "public_key", "valid_from", "valid_to", "sig"];
   for (const e of doc.keys) {
     if (
