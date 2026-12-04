@@ -6,8 +6,7 @@ Records and packs written by a version verify with that version and later ones, 
 
 ## v0.6.1 (2026-12-04)
 
-- The hosted witness moves to post-quantum service keys. Two hybrid keys (Ed25519 + ML-DSA-65) are published and pinned in this release: `70598609b1e97f23`, which the witness starts signing with on 10 December 2026 at 12:00 UTC, and `8c0a89ffd861a094`, a spare kept offline for a fast switch. The key in use until then, `7eb0111937aeef44`, stays pinned and gets its end time at the switch, so everything it signed keeps verifying.
-- Upgrade before 10 December 2026: from the switch the witness signs rule sets and the shared list with the new key, which releases up to 0.6.0 do not know. They keep enforcing the rule set and list they hold for 7 days, then refuse protected calls until upgraded. Packs made after the switch need `signafaide-verify` 0.6.1 or later.
+- Pins two new hybrid (Ed25519 + ML-DSA-65) service keys of the hosted witness: `70598609b1e97f23` and the spare `8c0a89ffd861a094`, both valid from 10 December 2026. The witness keeps signing with `7eb0111937aeef44`; it moves to the hybrid key in a later release. Anchors made from 10 December 2026 count the new keys in their `keys_hash`, so verifying them needs `signafaide-verify` 0.6.1 or later.
 
 ## v0.6.0 (2026-12-03)
 

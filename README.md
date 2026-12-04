@@ -255,7 +255,7 @@ Automated scanners flag this package because it reads credentials from the envir
 
 | capability | where | what it solves |
 |---|---|---|
-| 0.6.1: the witness signs with a post-quantum key | the hosted witness, every verifier, both SDKs | from 10 December 2026 the witness's own signatures are Ed25519 and ML-DSA-65 too; upgrade to 0.6.1 before then |
+| 0.6.1: the witness's post-quantum keys pinned | every verifier, both SDKs | anchors made from 10 December 2026 verify; upgrade to 0.6.1 before then |
 | 0.6.0: post-quantum signatures, the 7-day record age, calls with uncertain outcomes | both SDKs, the gateway, every verifier, the witness | each new key signs with Ed25519 and ML-DSA-65 (NIST FIPS 204); records older than 7 days are kept with a signed gap note instead of retried forever; idempotency keys and call states show which calls may have run twice |
 | 0.5.8, 0.5.9: the coding-agent skill acts only when asked | Claude Code plugin, skill, Cursor and Gemini manifests | a coding agent adds signafAIde or runs its commands only once the user asked for it and agreed |
 | 0.5.6: `protect` asks about the sandbox first and keeps your answers | `signafaide protect`, `check`, `status`, `prove` | a first try without a sandbox loses no answers; `check` says when a real run would be refused; one agent name used on two machines is named |
