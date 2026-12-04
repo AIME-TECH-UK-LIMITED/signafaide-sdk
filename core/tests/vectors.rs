@@ -651,7 +651,7 @@ fn time_clamp_vectors() {
 fn every_tampered_pack_fails_at_its_check() {
     let v = vectors();
     let tampered = v["tampered"].as_array().unwrap();
-    assert_eq!(tampered.len(), 86, "one tampered pack per rule");
+    assert_eq!(tampered.len(), 89, "one tampered pack per rule");
     for id in v["check_ids"].as_array().unwrap() {
         assert!(tampered.iter().any(|t| t["check"] == *id), "no tampered pack for {id}");
     }
@@ -1698,6 +1698,8 @@ fn receipts_section_from_the_file() {
         let agents: Option<Vec<String>> = serde_json::from_value(c["agents"].clone()).unwrap();
         let seen: Vec<String> = serde_json::from_value(c["seen"].clone()).unwrap();
         let side = ToolSide {
+            project: c["project"].as_str().unwrap(),
+            env: c["env"].as_str().unwrap(),
             tool: c["tool"].as_str().unwrap(),
             arguments: &c["arguments"],
             agents: agents.as_deref(),

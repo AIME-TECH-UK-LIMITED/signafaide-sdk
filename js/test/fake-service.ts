@@ -107,6 +107,9 @@ export class FakeService {
   servedVersion: number | null = null;
   /** A witness that does not rule: receipts without a ruling. */
   noRuling = false;
+  /** A witness before spec 1.3: its record schema refuses args_hash, as 0.6.0 did. */
+  pre13 = false;
+  refusedArgsHash = 0;
   /** e.g. "rules_unavailable": the receipt says why there is no ruling. */
   rulingError: string | null = null;
   /** record_hash -> [disclosed, disclosed_salt] the witness received. */
@@ -487,6 +490,17 @@ export class FakeService {
       [...prj.heads].map(([a, sh]: [string, any]) => [a, [sh.head.seq, sh.head.record_hash]]),
     );
     const fresh: any[] = [];
+    if (this.pre13) {
+      const i = records.findIndex((r: any) => r && "args_hash" in r);
+      if (i >= 0) {
+        this.refusedArgsHash++;
+        return err(
+          400,
+          "invalid_record",
+          `records[${i}]: unknown field \`args_hash\`, expected one of \`envelope\`, \`key_id\`, \`sig\`, \`content\`, \`salt\`, \`disclosed\`, \`disclosed_salt\`; fix the record to match spec §2.3`,
+        );
+      }
+    }
     for (const r of records) {
       const errs = recordErrors(r);
       if (errs.length) return err(400, "invalid_record", `Record schema is invalid: ${errs.join("; ")}.`);
@@ -623,7 +637,7 @@ export class FakeService {
             rc.ruling_sig = this.key.sign("ruling", hashJson(g));
             // Spec 1.3 (§12.1): a check receipt for an allowed call that sent args_hash; a held
             // call (§12.2) waits for `decide`.
-            if (g.ruling === "allow" && typeof r.args_hash === "string")
+            if (g.ruling === "allow" && g.basis !== "hold" && typeof r.args_hash === "string")
               this.checkReceipts.set(hashes[i], this.checkReceipt(r, rc, r.args_hash, g.server_time, null));
             if (g.basis === "hold" && g.mode === "enforce" && typeof r.args_hash === "string")
               this.held.set(hashes[i], { r, rc, status: "pending" });

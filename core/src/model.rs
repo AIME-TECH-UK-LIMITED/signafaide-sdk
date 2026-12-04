@@ -854,6 +854,11 @@ pub struct ExportStatement<'a> {
     /// when the pack has `stops`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stops: Option<Vec<Hash>>,
+    /// Spec 1.3: the `approval_hash` of each record's `receipt.approval`, in pack order (records
+    /// without one are skipped); present exactly when a record of the pack carries an approval,
+    /// so an approval cannot be taken out of a pack unnoticed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approvals: Option<Vec<Hash>>,
 }
 
 impl ExportStatement<'_> {
@@ -910,6 +915,15 @@ impl Pack {
                         })
                         .collect::<Result<_>>()?,
                 ),
+            },
+            approvals: {
+                let list: Vec<Hash> = self
+                    .records
+                    .iter()
+                    .filter_map(|r| r.pointer("/receipt/approval"))
+                    .map(hash_json)
+                    .collect::<Result<_>>()?;
+                (!list.is_empty()).then_some(list)
             },
         })
     }

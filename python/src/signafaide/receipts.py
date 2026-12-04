@@ -39,7 +39,17 @@ MAX_CLOCK_SKEW_MS = 300_000
 #: Where an MCP ``tools/call`` request carries the receipt: ``params._meta[MCP_META_KEY]``.
 MCP_META_KEY = "uk.co.signafaide/receipt"
 #: The reasons a tool side refuses a call, in the order it checks them.
-REASONS = ("missing", "malformed", "not_signed", "other_tool", "other_agent", "other_arguments", "expired", "reused")
+REASONS = (
+    "missing",
+    "malformed",
+    "not_signed",
+    "other_project",
+    "other_tool",
+    "other_agent",
+    "other_arguments",
+    "expired",
+    "reused",
+)
 
 _RECEIPT_KEYS = {
     "v",
@@ -113,9 +123,37 @@ def _pinned() -> Tuple[List[dict], List[str]]:
     return list(DEFAULT_SERVICE_KEYS), list(DEFAULT_REVOKED)
 
 
+def own_project() -> Optional[Tuple[str, str]]:
+    """The project and env this machine's SDK learned for its API key (``SIGNAFAIDE_API_KEY``, from
+    the environment or ``.env``), or None while it has not learned them (§12.1: the tool side
+    refuses a receipt for another project or env, so it must know its own)."""
+    from . import runtime
+    from .state import PENDING, State, read_env_file
+
+    try:
+        rec = runtime._default  # the recorder this process already uses, if any (never made here)
+        if rec is not None:
+            st, key = rec.state, rec.raw_api_key or ""
+        else:
+            st = State.discover()
+            key = (
+                os.environ.get("SIGNAFAIDE_API_KEY") or read_env_file(st.root / ".env").get("SIGNAFAIDE_API_KEY") or ""
+            )
+        key = key.strip()
+        bucket = st.bucket(key) if key else ""
+    except Exception:
+        return None
+    if not bucket or bucket.startswith(PENDING + "/"):
+        return None
+    project, env = bucket.split("/")
+    return project, env
+
+
 def verify_receipt(
     receipt: Any,
     *,
+    project: str,
+    env: str,
     tool: str,
     arguments: Any,
     agents: Optional[Sequence[str]] = None,
@@ -124,8 +162,8 @@ def verify_receipt(
     revoked: Sequence[str] = (),
     seen: Callable[[str], bool] = lambda _h: False,
 ) -> Optional[str]:
-    """None when the call may run, else the reason it is refused (§12.1, in that order). *tool* is
-    the declared name of the tool being called; *arguments* what it runs with; *keys* the service
+    """None when the call may run, else the reason it is refused (§12.1, in that order). *project*
+    and *env* are the tool side's own; *tool* is the declared name of the tool being called; *arguments* what it runs with; *keys* the service
     keys to verify with (the SDK's pinned keys by default, with their revoked ids)."""
     if receipt is None:
         return "missing"
@@ -156,6 +194,8 @@ def verify_receipt(
         receipt["check_receipt_sig"],
     ):
         return "not_signed"
+    if r["project"] != project or r["env"] != env:
+        return "other_project"
     if r["tool"] != tool:
         return "other_tool"
     if agents is not None and r["agent"] not in agents:
@@ -233,14 +273,34 @@ def check_receipt(
     agents: Optional[Sequence[str]] = None,
     keys: Optional[Sequence[dict]] = None,
     used: Optional[UsedReceipts] = None,
+    project: Optional[str] = None,
+    env: Optional[str] = None,
 ) -> dict:
     """Verify a receipt for one call and mark it used; raise :class:`ReceiptRefused` otherwise.
-    In test mode (``SIGNAFAIDE_TEST=1``, or under pytest) a call with no receipt runs, as strict
-    calls run without a ruling there; a receipt that is present is still verified."""
+    *project* and *env* are the tool side's own (default: what this machine's SDK learned for its
+    API key, :func:`own_project`); a receipt for another project or env is refused. In test mode
+    (``SIGNAFAIDE_TEST=1``, or under pytest) a call with no receipt runs, as strict calls run
+    without a ruling there; a receipt that is present is still verified."""
     used = used or _DEFAULT_USED
     if receipt is None and _test_mode():
         return {}
-    why = verify_receipt(receipt, tool=tool, arguments=arguments, agents=agents, keys=keys, seen=used.seen)
+    own = own_project() if receipt is not None and (project is None or env is None) else None
+    if own is not None:
+        project, env = project or own[0], env or own[1]
+    why = verify_receipt(
+        receipt,
+        project=project or "",
+        env=env or "",
+        tool=tool,
+        arguments=arguments,
+        agents=agents,
+        keys=keys,
+        seen=used.seen,
+    )
+    if why == "other_project" and (not project or not env):
+        # The earlier reasons stand; past them, a tool side that does not know its own project
+        # refuses every receipt, and says how to name it.
+        raise ReceiptRefused(_UNKNOWN_PROJECT.format(tool=tool), why, tool)
     if why is None and not used.take(
         receipt["check_receipt"]["record_hash"], parse_time(receipt["check_receipt"]["expires"])
     ):
@@ -257,11 +317,19 @@ def _test_mode() -> bool:
     return "PYTEST_CURRENT_TEST" in os.environ
 
 
+_UNKNOWN_PROJECT = (
+    "{tool} did not run: this tool side does not know its own project and env, so it cannot tell a "
+    "receipt for it from one for another project. Pass project and env (requires_receipt(project=..., "
+    "env=...)), or run it where the SDK has learned the project of SIGNAFAIDE_API_KEY."
+)
+
+
 def _message(tool: str, reason: str) -> str:
     why = {
-        "missing": "the call came without a check receipt",
+        "missing": "the call came without a check receipt (a call with no ruling has none: a strict tool under fail: open whose witness did not answer in time, test mode, or no API key)",
         "malformed": "its check receipt is malformed",
         "not_signed": "its check receipt is not signed by a service key of the witness",
+        "other_project": "its check receipt is for another project or env than this tool serves",
         "other_tool": "its check receipt is for another tool",
         "other_agent": "its check receipt is for an agent this tool does not accept",
         "other_arguments": "its check receipt is for other arguments than the call has",
@@ -288,6 +356,8 @@ def requires_receipt(
     agents: Optional[Iterable[str]] = None,
     keys: Optional[Sequence[dict]] = None,
     used_dir: Optional[os.PathLike] = None,
+    project: Optional[str] = None,
+    env: Optional[str] = None,
 ) -> Any:
     """A decorator for the tool function itself: the call runs only with a valid check receipt.
 
@@ -296,7 +366,9 @@ def requires_receipt(
     before the function is called). The arguments are bound as the SDK records them, so put
     ``protect`` outside this decorator: ``protect(requires_receipt(fn))``. *tool* is the declared
     name (the function's name by default); *agents* the agents that may call it; *used_dir* a
-    directory shared by every process that serves the tool, so a receipt is used once."""
+    directory shared by every process that serves the tool, so a receipt is used once (once per
+    machine: several machines behind a load balancer can each accept it once within its 5
+    minutes); *project* and *env* the tool side's own (default: :func:`own_project`)."""
 
     def wrap(f: Callable) -> Callable:
         name = declared_name(tool or getattr(f, "__name__", "tool"))
@@ -319,6 +391,8 @@ def requires_receipt(
                 agents=allowed,
                 keys=keys,
                 used=used,
+                project=project,
+                env=env,
             )
 
         if inspect.iscoroutinefunction(f):

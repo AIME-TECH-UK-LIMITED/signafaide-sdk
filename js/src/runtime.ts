@@ -1742,6 +1742,11 @@ export function getRecorder(): Recorder {
   return (current ??= new Recorder());
 }
 
+/** The default recorder when this process already has one; never makes one. */
+export function currentRecorder(): Recorder | undefined {
+  return current;
+}
+
 /** Replace the default recorder (used by `init` and tests). */
 export function configure(opts: RecorderOptions = {}): Recorder {
   current?.close();

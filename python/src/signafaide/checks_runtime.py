@@ -2164,6 +2164,10 @@ class ChecksState:
                         )
                     plan.receipt = self._receipt_for(ans, plan, h)
                     if plan.receipt is not None:
+                        stopped = self._stopped_after_approval(a["agent"], tool)
+                        if stopped is not None:
+                            plan.receipt = None
+                            return "block", stopped
                         return "approved", None
                 if isinstance(ans.get("interval"), (int, float)) and 1 <= ans["interval"] <= 60:
                     interval = float(ans["interval"])
@@ -2172,6 +2176,29 @@ class ChecksState:
             f"{tool} did not run: it was held for a person's approval and nobody approved it within "
             f"{plan.hold_timeout_ms // 1000} s. Ask an admin or developer to approve it in the console, then call it again.",
             "hold_expired",
+        )
+
+    def _stopped_after_approval(self, agent: str, tool: str) -> Optional[CheckError]:
+        """Spec 1.3 (§12.3): a stop switched on while the call was held wins over the approval. The
+        rule set is fetched again (the hold can last 15 minutes), and the held one decides."""
+        try:
+            self.pull_rules(force=True)
+        except Exception:
+            pass  # the held rule set still decides
+        rs = self.held_rules()
+        codes = C.stop_codes(rs, agent)
+        if not codes:
+            return None
+        v = rs.get("version") if isinstance(rs, dict) else None
+        whom = "this agent" if "agent" in codes else "this project"
+        return SignafaideBlocked(
+            f"{tool} did not run: a person approved it, but the emergency stop is on for {whom} "
+            f"(rule set version {v}). An admin lifts it in the console.",
+            "blocked",
+            check="stop",
+            rules_version=v,
+            tool=tool,
+            ruled_by="client",
         )
 
     def _approval_problem(self, ans: dict, h: str, name: str, plan: Plan) -> Optional[str]:

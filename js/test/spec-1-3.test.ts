@@ -25,6 +25,8 @@ describe("check receipts (§12.1)", () => {
     const { keys } = serviceKeySet(V.check_receipts.keys);
     for (const c of V.check_receipts.cases) {
       const got = R.verifyReceipt(c.receipt, {
+        project: c.project,
+        env: c.env,
         tool: c.tool,
         arguments: c.arguments,
         agents: c.agents,
@@ -66,6 +68,54 @@ describe("check receipts (§12.1)", () => {
   it("in test mode a call with no receipt runs", () => {
     process.env.SIGNAFAIDE_TEST = "1";
     expect(R.requireReceipt((amount: number) => `paid ${amount}`)(10)).toBe("paid 10");
+  });
+  it("a receipt from another project or env is refused at the tool (MCP _meta)", () => {
+    // The attack of the 0.7.0 review: a sandbox with the same tool and agent names gets an allow
+    // receipt for its own call (nothing disclosed) and hands it to this project's tool.
+    process.env.SIGNAFAIDE_TEST = "0";
+    const { keys } = serviceKeySet(V.check_receipts.keys);
+    const good = V.check_receipts.cases[0];
+    const sandbox = V.check_receipts.cases.find((c: any) =>
+      c.name.startsWith("other_project: a receipt the witness signed for another project"),
+    );
+    const meta = (r: unknown) => ({ _meta: { [R.MCP_META_KEY]: r } });
+    const live = R.receiptGuard("approve_payout", () => "ok", {
+      keys: keys as any,
+      project: good.project,
+      env: good.env,
+    });
+    expect(() => live(sandbox.arguments, meta(sandbox.receipt))).toThrow(/another project or env/);
+    const test = R.receiptGuard("approve_payout", () => "ok", {
+      keys: keys as any,
+      project: good.project,
+      env: "test",
+    });
+    try {
+      test(good.arguments, meta(good.receipt));
+      expect.unreachable();
+    } catch (e) {
+      expect((e as R.ReceiptRefused).reason).toBe("other_project");
+    }
+  });
+  it("a tool side that does not know its own project refuses a receipt, and says how to name it", () => {
+    process.env.SIGNAFAIDE_TEST = "0";
+    const { keys } = serviceKeySet(V.check_receipts.keys);
+    const good = V.check_receipts.cases[0];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sfa-noproject-"));
+    const cwd = process.cwd();
+    const key = process.env.SIGNAFAIDE_API_KEY;
+    delete process.env.SIGNAFAIDE_API_KEY;
+    process.chdir(dir);
+    try {
+      const h = R.receiptGuard("approve_payout", () => "ok", { keys: keys as any });
+      expect(() => h(good.arguments, { _meta: { [R.MCP_META_KEY]: good.receipt } })).toThrow(
+        /does not know its own project/,
+      );
+      expect(() => h(good.arguments, { _meta: {} })).toThrow(/without a check receipt/);
+    } finally {
+      process.chdir(cwd);
+      if (key !== undefined) process.env.SIGNAFAIDE_API_KEY = key;
+    }
   });
   it("receiptGuard reads the MCP request's _meta", () => {
     process.env.SIGNAFAIDE_TEST = "0";

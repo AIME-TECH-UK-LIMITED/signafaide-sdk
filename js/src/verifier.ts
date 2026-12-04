@@ -841,6 +841,13 @@ export function exportStatement(pack: any): object {
       return hashJson(e.stop);
     });
   }
+  // Spec 1.3 (§12.2): every approval a record carries, so none can be taken out.
+  const approvals = (Array.isArray(pack.records) ? pack.records : [])
+    .filter(
+      (r: any) => r && typeof r === "object" && r.receipt && typeof r.receipt === "object" && "approval" in r.receipt,
+    )
+    .map((r: any) => hashJson(r.receipt.approval));
+  if (approvals.length) out.approvals = approvals;
   return out;
 }
 
@@ -1747,10 +1754,12 @@ class Verifier {
     for (const { label, r } of shipped) {
       const rc = r.receipt;
       const item = `approval on ${label}`;
+      // As the Rust core reads it: `approval` is present when its key is (null included, which
+      // then fails); `approval_sig: null` is an absent signature.
       const a = rc.approval;
-      const sig = rc.approval_sig;
-      if (a === undefined && sig === undefined) continue;
-      if (a === undefined || sig === undefined) {
+      const sig = rc.approval_sig === null ? undefined : rc.approval_sig;
+      if (!("approval" in rc) && sig === undefined) continue;
+      if (!("approval" in rc) || sig === undefined) {
         acc.fail(item, "approval and approval_sig come together");
         continue;
       }

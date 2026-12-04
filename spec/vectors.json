@@ -31496,9 +31496,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": null,
           "name": "valid: signed by the witness, this tool, these arguments, within 5 minutes, not used before",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -31540,9 +31542,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "missing",
           "name": "missing: no receipt",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": null,
           "revoked": [],
           "seen": [],
@@ -31558,9 +31562,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "malformed",
           "name": "malformed: a field the receipt does not have",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -31603,9 +31609,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "malformed",
           "name": "malformed: an args_salt that is not lowercase hex",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5A4B3C2D1E0F11223344556677889900",
             "check_receipt": {
@@ -31647,9 +31655,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "malformed",
           "name": "malformed: disclosed_hash is set but disclosed_salt is null",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -31691,9 +31701,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "malformed",
           "name": "malformed: expires is not 5 minutes after issued",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -31735,9 +31747,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "not_signed",
           "name": "not_signed: signed by a key the witness does not have, under the witness's key id",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -31779,9 +31793,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "not_signed",
           "name": "not_signed: a key id the tool side does not pin",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -31823,9 +31839,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "not_signed",
           "name": "not_signed: the witness's key is revoked",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -31869,9 +31887,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "not_signed",
           "name": "not_signed: the receipt's args_hash was changed after the witness signed it",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -31913,9 +31933,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": null,
           "name": "valid: signed by the hybrid service key with both halves",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -31957,9 +31979,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "not_signed",
           "name": "not_signed: the hybrid key's signature without its ML-DSA-65 half (no downgrade)",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32001,9 +32025,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "other_tool",
           "name": "other_tool: the receipt is for approve_payout, the tool called is refund",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32047,9 +32073,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "other_agent",
           "name": "other_agent: the tool side accepts agent-b only",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32094,9 +32122,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": null,
           "name": "valid: the tool side accepts agent-a",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32138,9 +32168,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "other_arguments",
           "name": "other_arguments: the amount was changed after the check",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32183,9 +32215,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "other_arguments",
           "name": "other_arguments: an argument was added after the check",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32227,9 +32261,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "other_arguments",
           "name": "other_arguments: the witness ruled on disclosed values that are not the call's",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32271,9 +32307,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "expired",
           "name": "expired: the tool side's clock reads expires",
           "now": "2026-11-17T10:35:00.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32315,9 +32353,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": null,
           "name": "valid: 1 ms before expires",
           "now": "2026-11-17T10:35:00.249Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32359,9 +32399,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": null,
           "name": "valid: the tool side's clock is 300 s behind the witness's",
           "now": "2026-11-17T10:25:00.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32403,9 +32445,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "expired",
           "name": "expired: the tool side's clock is more than 300 s behind the witness's",
           "now": "2026-11-17T10:25:00.249Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32447,9 +32491,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": "reused",
           "name": "reused: the tool side already accepted a receipt for this record",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32493,9 +32539,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": null,
           "name": "valid: a receipt from an approval (approval set, issued at the approval's time)",
           "now": "2026-11-17T10:31:01.000Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32537,9 +32585,11 @@
               "id": "acct_7"
             }
           },
+          "env": "live",
           "expect": null,
           "name": "valid: nothing disclosed (disclosed_hash and disclosed_salt null)",
           "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
           "receipt": {
             "args_salt": "5a4b3c2d1e0f11223344556677889900",
             "check_receipt": {
@@ -32560,6 +32610,139 @@
             },
             "check_receipt_sig": "5K0-ATDmQmUNeN4DhKQsJon4IMv-zWeX2V4vqQoQF90PLmFIAG6wC3Gpl0i_xHEuILCWcCw6TnaBLTvhxq7QDQ",
             "disclosed_salt": null,
+            "service_key_id": "24f6ed6acbfe1009"
+          },
+          "revoked": [],
+          "seen": [],
+          "tool": "approve_payout"
+        },
+        {
+          "agents": null,
+          "arguments": {
+            "amount": 250,
+            "currency": "GBP",
+            "payee": {
+              "country": "GB",
+              "id": "acct_7"
+            }
+          },
+          "env": "live",
+          "expect": "other_project",
+          "name": "other_project: a receipt the witness signed for another project (same tool and agent, nothing disclosed)",
+          "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+          "receipt": {
+            "args_salt": "5a4b3c2d1e0f11223344556677889900",
+            "check_receipt": {
+              "agent": "agent-a",
+              "approval": null,
+              "args_hash": "b445ab5e31950c6c92dff89157bb0dfe00855f152a243fa34a414066b5339f74",
+              "batch_hash": "1299a199621b6e5b1d3c3c403bfe8cb3056215f0f40840ccea42867fd458e83c",
+              "disclosed": [],
+              "disclosed_hash": null,
+              "env": "live",
+              "expires": "2026-11-17T10:35:00.250Z",
+              "issued": "2026-11-17T10:30:00.250Z",
+              "key_id": "56475aa75463474c",
+              "project": "prj_01JDXZ8Z5X3V7N2M4K6H8G0F1E",
+              "record_hash": "89b1b6f7c4813d5862b563794ca9d003ef11f87a525c3fe749da79721b6ac937",
+              "tool": "approve_payout",
+              "v": 1
+            },
+            "check_receipt_sig": "HjNT-1BWVHqNPTXSFUauA8bbjAsutbhn5nDQuveTOs8mndQHHxymksU3bQl2vMGGuhYb_Nnif_-28HSBAaJUDg",
+            "disclosed_salt": null,
+            "service_key_id": "24f6ed6acbfe1009"
+          },
+          "revoked": [],
+          "seen": [],
+          "tool": "approve_payout"
+        },
+        {
+          "agents": null,
+          "arguments": {
+            "amount": 250,
+            "currency": "GBP",
+            "payee": {
+              "country": "GB",
+              "id": "acct_7"
+            }
+          },
+          "env": "test",
+          "expect": "other_project",
+          "name": "other_project: a live receipt at a tool side of the test env",
+          "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+          "receipt": {
+            "args_salt": "5a4b3c2d1e0f11223344556677889900",
+            "check_receipt": {
+              "agent": "agent-a",
+              "approval": null,
+              "args_hash": "b445ab5e31950c6c92dff89157bb0dfe00855f152a243fa34a414066b5339f74",
+              "batch_hash": "1299a199621b6e5b1d3c3c403bfe8cb3056215f0f40840ccea42867fd458e83c",
+              "disclosed": [
+                "/amount",
+                "/currency",
+                "/payee/country",
+                "/payee/id"
+              ],
+              "disclosed_hash": "5d380a5bb48edf9c893efc04bdcaa6df51193874ecf7f1414567ceff7f46d25a",
+              "env": "live",
+              "expires": "2026-11-17T10:35:00.250Z",
+              "issued": "2026-11-17T10:30:00.250Z",
+              "key_id": "56475aa75463474c",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "record_hash": "da3125fbff936cae61b7e3ba90c763e93d6bb7fe249787f12e61683f29841c46",
+              "tool": "approve_payout",
+              "v": 1
+            },
+            "check_receipt_sig": "gcASk1XB8mgzQmljGYsk8X8mh1mAzxenepUDMYsWMS6jC6x5mMzWhgbJLnCkQTeEcTXJq-riEV-5uPZbB17-Dw",
+            "disclosed_salt": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "service_key_id": "24f6ed6acbfe1009"
+          },
+          "revoked": [],
+          "seen": [],
+          "tool": "approve_payout"
+        },
+        {
+          "agents": null,
+          "arguments": {
+            "amount": 250,
+            "currency": "GBP",
+            "payee": {
+              "country": "GB",
+              "id": "acct_7"
+            }
+          },
+          "env": "live",
+          "expect": "other_project",
+          "name": "other_project: the tool side serves another project",
+          "now": "2026-11-17T10:30:01.250Z",
+          "project": "prj_01JDXZ8Z5X3V7N2M4K6H8G0F1E",
+          "receipt": {
+            "args_salt": "5a4b3c2d1e0f11223344556677889900",
+            "check_receipt": {
+              "agent": "agent-a",
+              "approval": null,
+              "args_hash": "b445ab5e31950c6c92dff89157bb0dfe00855f152a243fa34a414066b5339f74",
+              "batch_hash": "1299a199621b6e5b1d3c3c403bfe8cb3056215f0f40840ccea42867fd458e83c",
+              "disclosed": [
+                "/amount",
+                "/currency",
+                "/payee/country",
+                "/payee/id"
+              ],
+              "disclosed_hash": "5d380a5bb48edf9c893efc04bdcaa6df51193874ecf7f1414567ceff7f46d25a",
+              "env": "live",
+              "expires": "2026-11-17T10:35:00.250Z",
+              "issued": "2026-11-17T10:30:00.250Z",
+              "key_id": "56475aa75463474c",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "record_hash": "da3125fbff936cae61b7e3ba90c763e93d6bb7fe249787f12e61683f29841c46",
+              "tool": "approve_payout",
+              "v": 1
+            },
+            "check_receipt_sig": "gcASk1XB8mgzQmljGYsk8X8mh1mAzxenepUDMYsWMS6jC6x5mMzWhgbJLnCkQTeEcTXJq-riEV-5uPZbB17-Dw",
+            "disclosed_salt": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
             "service_key_id": "24f6ed6acbfe1009"
           },
           "revoked": [],
@@ -32713,6 +32896,7 @@
         "missing",
         "malformed",
         "not_signed",
+        "other_project",
         "other_tool",
         "other_agent",
         "other_arguments",
@@ -52492,7 +52676,7 @@
           }
         ],
         "env": "live",
-        "export_sig": "dysFs9WMPkRm-Zy8-neQq-nRwTScVXPWii-gkjOfjJTpjCWAfohW8-o-QmyK7bHjf7K37sgN6nkpTQjzC9-xCg",
+        "export_sig": "owxjZwvShkj3hRZfW059x3GTQ-rrHEZ9Z_-X0JaVuV7oxWN3iDn_917wWnaCUXpi5lSdrLP3uTsulrqfRUImCg",
         "filter": {
           "agents": null,
           "from": null,
@@ -53027,7 +53211,7 @@
           }
         ],
         "env": "live",
-        "export_sig": "dysFs9WMPkRm-Zy8-neQq-nRwTScVXPWii-gkjOfjJTpjCWAfohW8-o-QmyK7bHjf7K37sgN6nkpTQjzC9-xCg",
+        "export_sig": "VWSDiPoyC9Xue0jJaadsySTgmSCF5WjwKv9rx-K0F6BNNO1Sj2LdOxQSdYmy5i6BBZt7AyWPZBb3OJZCjUEeAQ",
         "filter": {
           "agents": null,
           "from": null,
@@ -53501,6 +53685,524 @@
       "tamper": "spec 1.3: an emergency stop record was dropped from the pack after the export was signed"
     },
     {
+      "check": "head_sig",
+      "first_failed": "head_sig",
+      "pack": {
+        "agent_keys": [
+          {
+            "agent": "agent-a",
+            "key_id": "56475aa75463474c",
+            "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+            "valid_from": "2026-11-13T09:00:00.000Z",
+            "valid_to": null
+          }
+        ],
+        "anchors": [
+          {
+            "anchor": {
+              "bitcoin_block": null,
+              "created": "2026-11-17T11:00:00.000Z",
+              "keys_hash": "193e3353c2bcb0bff0086febef4660ecfc715d3b75c041c0e616b807e2db1553",
+              "ots": "AE9wZW5UaW1lc3RhbXBzAABQcm9vZgC/ieLohOiSlAEIFRn4wi+QEmB0P6RGrT4md3vc6nKbXJ32A+9ml4DthTDwEKChoqOkpaanqKmqq6ytrq8IAIPf4w0u+QyOIiFodHRwczovL2EucG9vbC5vcGVudGltZXN0YW1wcy5vcmc=",
+              "prev": null,
+              "root": "bc3da40ed7bfc07bf09e9f061ca9ec6bb125cc5b84b208f89da86049e2928d00",
+              "seq": 1,
+              "size": 2,
+              "status": "pending",
+              "v": 1
+            },
+            "anchor_sig": "Cj_dQDyToS9_TVRA-_z5A4-8J1h2bSX80IaBRfbChghR7MfWuFlLdET_QiVGltUlaPeBZaXZoYbM4K4NE9dSBw",
+            "paths": {
+              "6f6ead2841a8383732952b461d98db4f6e8f71151b9946d88e3a32f1199c6d35": {
+                "index": 1,
+                "path": [
+                  "fb858b1f0c3e3f176f609a5a79089cab822f15975e36103d3319c86dd7b116a2"
+                ]
+              },
+              "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b": {
+                "index": 0,
+                "path": [
+                  "c3b9d73e6b29ab3becc630605413dfafe1cd1e04eefe156a156a13b875066520"
+                ]
+              }
+            }
+          }
+        ],
+        "env": "live",
+        "export_sig": "VWSDiPoyC9Xue0jJaadsySTgmSCF5WjwKv9rx-K0F6BNNO1Sj2LdOxQSdYmy5i6BBZt7AyWPZBb3OJZCjUEeAQ",
+        "filter": {
+          "agents": null,
+          "from": null,
+          "to": null
+        },
+        "format": "signafaide-pack/1",
+        "generated": "2026-11-17T12:00:00.000Z",
+        "heads": [
+          {
+            "head": {
+              "agent": "agent-a",
+              "env": "live",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "record_hash": "61bbaf21d757ba65ada37bacdff16235c2ef2a783bd284bf17686b6115aa9f15",
+              "seq": 2,
+              "server_time": "2026-11-17T10:30:01.500Z"
+            },
+            "head_sig": "diSWpF4Sp-KObSuhymvhCURdrsb0rtjTHIz-rpcb2085BBIGxXtGkYD8xfke3PAy7yjBgLGYIinSQK-C3RTtCg"
+          }
+        ],
+        "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+        "records": [
+          {
+            "content": {
+              "input": {
+                "amount": 250,
+                "currency": "GBP",
+                "payee": {
+                  "country": "GB",
+                  "id": "acct_7"
+                }
+              },
+              "meta": {
+                "sdk": "python/0.4.0"
+              }
+            },
+            "disclosed": {
+              "/amount": 250,
+              "/currency": "GBP",
+              "/payee/country": "GB",
+              "/payee/id": "acct_7"
+            },
+            "disclosed_salt": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "envelope": {
+              "agent": "agent-a",
+              "checks": {
+                "call_id": "call_7",
+                "disclosed": [
+                  "/amount",
+                  "/currency",
+                  "/payee/country",
+                  "/payee/id"
+                ],
+                "disclosed_hash": "5d380a5bb48edf9c893efc04bdcaa6df51193874ecf7f1414567ceff7f46d25a",
+                "fail": "closed",
+                "fingerprints": 4,
+                "result": "note",
+                "results": [
+                  {
+                    "check": "secret",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "address",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "changed_tool",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "fingerprint",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "rule",
+                    "enforce_result": "block",
+                    "matched": [
+                      "payout-hold"
+                    ],
+                    "mode": "watch",
+                    "result": "note",
+                    "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A"
+                  },
+                  {
+                    "check": "rule",
+                    "enforce_result": "block",
+                    "matched": [
+                      "big-payouts"
+                    ],
+                    "mode": "watch",
+                    "result": "note",
+                    "set": "local"
+                  }
+                ],
+                "rules": [
+                  {
+                    "hash": "fa246d353fdaf8215cf2ab3a47f354d8cbcec2aa1625f7b35af9d2affce998f0",
+                    "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A",
+                    "version": 3
+                  },
+                  {
+                    "hash": "8e1db674169d14449ce235b33a8bd2458c39e8b9b14e24c7af49e459b01ed984",
+                    "set": "local",
+                    "version": null
+                  }
+                ],
+                "strict": true,
+                "tool": {
+                  "description": "15425cf5c9e9ea32024eb39f0955ae7690956e214b00b0aef1f45bf2bf604af3",
+                  "schema": "b63353bbf6114346ba137a7fc9825f45b09d09809959fcfeb6433c50f15e4c60",
+                  "server": "32f7912e1c25ad6729ea2daff7a94d27e7433820862d8f0ca4ba5739c1f5d248",
+                  "tool": "7df5645ebac354418293972b9ed58444d0ad8f991150eccfa0da3db1c3902771"
+                }
+              },
+              "content_hash": "dcb59accf8335f552c8c9a15501dd4c31d243485e6e65d8b0e95c4b5f117f966",
+              "env": "live",
+              "kind": "decision",
+              "name": "approve_payout",
+              "prev": null,
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "ref": null,
+              "seq": 1,
+              "time": "2026-11-17T10:30:00.000Z",
+              "v": 1
+            },
+            "key_id": "56475aa75463474c",
+            "receipt": {
+              "batch": {
+                "drand": null,
+                "env": "live",
+                "prev": null,
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "root": "7854ddcd13b4044dfc29c263607f115f12fe7f9aceeb9855e4623c7dec6f4127",
+                "seq": 1,
+                "server_time": "2026-11-17T10:30:00.250Z",
+                "size": 1,
+                "v": 1
+              },
+              "batch_hash": "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b",
+              "batch_sig": "_aP1N-bsBaYUxX6s9SlAW3MRdvEP6Ko9JGjZa4w-jPgIedpeUKOhDMS-MqOBOl6lbIyLCV_T3dWvSARY-qEuBQ",
+              "head": {
+                "agent": "agent-a",
+                "env": "live",
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "record_hash": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+                "seq": 1,
+                "server_time": "2026-11-17T10:30:00.250Z"
+              },
+              "head_sig": "Ea4MP2P3OeyK8gbsLpbdm74I4uO7XWEo8i-PsJlqHkYSvkxB7zp0EvPP95P9QpamQAG93_MGaQuJiQsooG04Bw",
+              "index": 0,
+              "proof": [],
+              "record_hash": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+              "ruling": {
+                "basis": "hold",
+                "batch_hash": "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b",
+                "fingerprints": 4,
+                "matched": [
+                  "payout-hold"
+                ],
+                "missing": [],
+                "mode": "enforce",
+                "reason": "Held: rule payout-hold of rule set version 3 holds the call; it waits for a person's approval in the console.",
+                "record_hash": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+                "rules": {
+                  "hash": "fa246d353fdaf8215cf2ab3a47f354d8cbcec2aa1625f7b35af9d2affce998f0",
+                  "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A",
+                  "version": 3
+                },
+                "ruling": "block",
+                "server_time": "2026-11-17T10:30:00.250Z",
+                "v": 1
+              },
+              "ruling_sig": "bCd9lPQkpJKCHbGAIjgyMF5tNIFw82oqFZ_4aXiz7IBPvKoG83DPPd6TnYZiM6ORSpduJNk2_UnQpZFamlVBDg",
+              "service_key_id": "24f6ed6acbfe1009"
+            },
+            "salt": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            "sig": "1d7Jhz5wrQJZW10tRPogkvYTr7sd3PSaQLPBxBwZX9VyolOQg9-VpJuFFKHZNldAfi5cIPFEZY1TzHE2cPTODA"
+          },
+          {
+            "content": {
+              "output": {
+                "paid": true
+              }
+            },
+            "envelope": {
+              "agent": "agent-a",
+              "checks": {
+                "ran": true,
+                "result": "allow",
+                "results": [],
+                "ruling": "approved"
+              },
+              "content_hash": "e1bd92e0b9a4b034da457f2cf3ae4d12b42cc60d356c5b36a03a9d6ad0c06807",
+              "env": "live",
+              "kind": "outcome",
+              "name": "approve_payout",
+              "prev": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "ref": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+              "seq": 2,
+              "time": "2026-11-17T10:30:01.000Z",
+              "v": 1
+            },
+            "key_id": "56475aa75463474c",
+            "receipt": {
+              "batch": {
+                "drand": null,
+                "env": "live",
+                "prev": "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b",
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "root": "beb18300114ca9b18f6a9e4c8c546f3596257509f24ec161ba3ccdc5a7f6a09b",
+                "seq": 2,
+                "server_time": "2026-11-17T10:30:01.500Z",
+                "size": 1,
+                "v": 1
+              },
+              "batch_hash": "6f6ead2841a8383732952b461d98db4f6e8f71151b9946d88e3a32f1199c6d35",
+              "batch_sig": "ABTyeP88lAPYwO58oR0BU9MIN4HgX4M5P6z1xdO2RqsuBYEOFd6zIoUNPy1EYx4CkMB4b5klUFQl004JTVSbCw",
+              "head": {
+                "agent": "agent-a",
+                "env": "live",
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "record_hash": "61bbaf21d757ba65ada37bacdff16235c2ef2a783bd284bf17686b6115aa9f15",
+                "seq": 2,
+                "server_time": "2026-11-17T10:30:01.500Z"
+              },
+              "head_sig": "diSWpF4Sp-KObSuhymvhCURdrsb0rtjTHIz-rpcb2085BBIGxXtGkYD8xfke3PAy7yjBgLGYIinSQK-C3RTtCg",
+              "index": 0,
+              "proof": [],
+              "record_hash": "61bbaf21d757ba65ada37bacdff16235c2ef2a783bd284bf17686b6115aa9f15",
+              "service_key_id": "24f6ed6acbfe1009"
+            },
+            "salt": "9677838199f12d36f5ee971d49f68abc",
+            "sig": "VZvfG761bLn1cZWz_7FlcnzsaKW5fCTJ-Y9DBLSdYGga7TkJJtX8_94BQGLaPXnwuCq_Cre0olBrOI6_trVWDg"
+          }
+        ],
+        "rule_sets": [
+          {
+            "rules": {
+              "addresses": {
+                "cidrs": [
+                  "10.20.0.0/16"
+                ],
+                "hosts": [
+                  "*.corp.example"
+                ]
+              },
+              "approved": null,
+              "default": "allow",
+              "env": "live",
+              "fail": {
+                "approve_payout": "closed"
+              },
+              "format": "signafaide-rules/1",
+              "issued": "2026-11-17T10:25:00.000Z",
+              "mode": "enforce",
+              "prev": "441af83caeccd0ae5211e919a4a6741c8cfcbc2771d45e3cdbb72ab65827f4d6",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "reviewed": {
+                "approve_payout": {
+                  "description": "15425cf5c9e9ea32024eb39f0955ae7690956e214b00b0aef1f45bf2bf604af3",
+                  "schema": "b63353bbf6114346ba137a7fc9825f45b09d09809959fcfeb6433c50f15e4c60"
+                }
+              },
+              "rules": [
+                {
+                  "about": "Agents never delete accounts.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "no-delete",
+                  "tools": [
+                    "delete_account"
+                  ],
+                  "when": []
+                },
+                {
+                  "about": "Payouts over 1000 need a person.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payout-limit",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/amount",
+                      "op": "gt",
+                      "value": 1000
+                    }
+                  ]
+                },
+                {
+                  "about": "Payouts over 200 wait for a person.",
+                  "action": "hold",
+                  "agents": null,
+                  "id": "payout-hold",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/amount",
+                      "op": "gt",
+                      "value": 200
+                    }
+                  ]
+                },
+                {
+                  "about": "Only GBP and EUR.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payout-currency",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/currency",
+                      "op": "not_in",
+                      "value": [
+                        "GBP",
+                        "EUR"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "about": "No payouts to country XX.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payee-country",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/payee/country",
+                      "op": "eq",
+                      "value": "XX"
+                    }
+                  ]
+                },
+                {
+                  "about": "At most 2 payouts a minute per agent.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payout-rate",
+                  "limit": {
+                    "calls": 2,
+                    "per": "agent_tool",
+                    "seconds": 60
+                  },
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": []
+                },
+                {
+                  "about": "Payees with an account id.",
+                  "action": "allow",
+                  "agents": null,
+                  "id": "known-payee",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/payee/id",
+                      "op": "prefix",
+                      "value": "acct_"
+                    }
+                  ]
+                },
+                {
+                  "about": "agent-b does not refund.",
+                  "action": "block",
+                  "agents": [
+                    "agent-b"
+                  ],
+                  "id": "bot-b-no-refunds",
+                  "tools": [
+                    "refund"
+                  ],
+                  "when": []
+                }
+              ],
+              "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A",
+              "stop": {
+                "agents": [
+                  "agent-b"
+                ],
+                "project": false
+              },
+              "version": 3
+            },
+            "service_key_id": "24f6ed6acbfe1009",
+            "sig": "vfzdewztk-Ai-fzLn04ZhbTkh9V_B2F3shnU7I2F4plls80gomtbzwJYEw9ZdwY1Dwt3e73QqmrQDPyEN4b3AA"
+          }
+        ],
+        "service_keys": [
+          {
+            "key_id": "24f6ed6acbfe1009",
+            "public_key": "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc",
+            "valid_from": "2026-11-01T00:00:00.000Z",
+            "valid_to": null
+          }
+        ],
+        "stops": [
+          {
+            "stop": {
+              "agent": null,
+              "by": {
+                "person": "usr_7",
+                "role": "developer"
+              },
+              "env": "live",
+              "prev": null,
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "seq": 1,
+              "stop": true,
+              "time": "2026-11-17T10:10:00.000Z",
+              "v": 1
+            },
+            "stop_sig": "pwUvkKkeOdjIKV-_gNl1OlzYUXeg7jQWqroTO5i3QXytN4FDTNZsGcWlJ0aTYvwDqTOw9MT0yLERlXIGyr6SCw"
+          },
+          {
+            "stop": {
+              "agent": null,
+              "by": {
+                "person": "usr_42",
+                "role": "admin"
+              },
+              "env": "live",
+              "prev": "54932fa03b0c6740a84ab9114716fad6a467ddcadac8784db72f906d19ff44a7",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "seq": 2,
+              "stop": false,
+              "time": "2026-11-17T10:12:00.000Z",
+              "v": 1
+            },
+            "stop_sig": "RgpqhfCqIpOKmg0j5nTD2tZX_eppvOhsWtnrhht04pwe63EddZcyIKLzafBkuLkDa3YVfHCDWgrhTCuLMRocDQ"
+          },
+          {
+            "stop": {
+              "agent": "agent-b",
+              "by": {
+                "person": "usr_7",
+                "role": "developer"
+              },
+              "env": "live",
+              "prev": "03396b31c52b956baff512fb2036dd15b4845d617469b3e9cbc4ac55f34bf38d",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "seq": 3,
+              "stop": true,
+              "time": "2026-11-17T10:20:00.000Z",
+              "v": 1
+            },
+            "stop_sig": "OGPCeUo99d7pGdMq3dfeYGAZxn4xEjAmbeHVxSlqIhzIVS-uBgf6sFtLgrTYuIwOjkz9BjCVv04iWxAgtOE6Bw"
+          }
+        ]
+      },
+      "tamper": "spec 1.3: a person's approval was taken out of the pack after the export was signed (the export statement binds approvals)"
+    },
+    {
       "check": "batch_sig",
       "first_failed": "batch_sig",
       "pack": {
@@ -53545,7 +54247,1047 @@
           }
         ],
         "env": "live",
-        "export_sig": "dysFs9WMPkRm-Zy8-neQq-nRwTScVXPWii-gkjOfjJTpjCWAfohW8-o-QmyK7bHjf7K37sgN6nkpTQjzC9-xCg",
+        "export_sig": "VWSDiPoyC9Xue0jJaadsySTgmSCF5WjwKv9rx-K0F6BNNO1Sj2LdOxQSdYmy5i6BBZt7AyWPZBb3OJZCjUEeAQ",
+        "filter": {
+          "agents": null,
+          "from": null,
+          "to": null
+        },
+        "format": "signafaide-pack/1",
+        "generated": "2026-11-17T12:00:00.000Z",
+        "heads": [
+          {
+            "head": {
+              "agent": "agent-a",
+              "env": "live",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "record_hash": "61bbaf21d757ba65ada37bacdff16235c2ef2a783bd284bf17686b6115aa9f15",
+              "seq": 2,
+              "server_time": "2026-11-17T10:30:01.500Z"
+            },
+            "head_sig": "diSWpF4Sp-KObSuhymvhCURdrsb0rtjTHIz-rpcb2085BBIGxXtGkYD8xfke3PAy7yjBgLGYIinSQK-C3RTtCg"
+          }
+        ],
+        "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+        "records": [
+          {
+            "content": {
+              "input": {
+                "amount": 250,
+                "currency": "GBP",
+                "payee": {
+                  "country": "GB",
+                  "id": "acct_7"
+                }
+              },
+              "meta": {
+                "sdk": "python/0.4.0"
+              }
+            },
+            "disclosed": {
+              "/amount": 250,
+              "/currency": "GBP",
+              "/payee/country": "GB",
+              "/payee/id": "acct_7"
+            },
+            "disclosed_salt": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "envelope": {
+              "agent": "agent-a",
+              "checks": {
+                "call_id": "call_7",
+                "disclosed": [
+                  "/amount",
+                  "/currency",
+                  "/payee/country",
+                  "/payee/id"
+                ],
+                "disclosed_hash": "5d380a5bb48edf9c893efc04bdcaa6df51193874ecf7f1414567ceff7f46d25a",
+                "fail": "closed",
+                "fingerprints": 4,
+                "result": "note",
+                "results": [
+                  {
+                    "check": "secret",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "address",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "changed_tool",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "fingerprint",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "rule",
+                    "enforce_result": "block",
+                    "matched": [
+                      "payout-hold"
+                    ],
+                    "mode": "watch",
+                    "result": "note",
+                    "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A"
+                  },
+                  {
+                    "check": "rule",
+                    "enforce_result": "block",
+                    "matched": [
+                      "big-payouts"
+                    ],
+                    "mode": "watch",
+                    "result": "note",
+                    "set": "local"
+                  }
+                ],
+                "rules": [
+                  {
+                    "hash": "fa246d353fdaf8215cf2ab3a47f354d8cbcec2aa1625f7b35af9d2affce998f0",
+                    "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A",
+                    "version": 3
+                  },
+                  {
+                    "hash": "8e1db674169d14449ce235b33a8bd2458c39e8b9b14e24c7af49e459b01ed984",
+                    "set": "local",
+                    "version": null
+                  }
+                ],
+                "strict": true,
+                "tool": {
+                  "description": "15425cf5c9e9ea32024eb39f0955ae7690956e214b00b0aef1f45bf2bf604af3",
+                  "schema": "b63353bbf6114346ba137a7fc9825f45b09d09809959fcfeb6433c50f15e4c60",
+                  "server": "32f7912e1c25ad6729ea2daff7a94d27e7433820862d8f0ca4ba5739c1f5d248",
+                  "tool": "7df5645ebac354418293972b9ed58444d0ad8f991150eccfa0da3db1c3902771"
+                }
+              },
+              "content_hash": "dcb59accf8335f552c8c9a15501dd4c31d243485e6e65d8b0e95c4b5f117f966",
+              "env": "live",
+              "kind": "decision",
+              "name": "approve_payout",
+              "prev": null,
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "ref": null,
+              "seq": 1,
+              "time": "2026-11-17T10:30:00.000Z",
+              "v": 1
+            },
+            "key_id": "56475aa75463474c",
+            "receipt": {
+              "approval": null,
+              "approval_sig": null,
+              "batch": {
+                "drand": null,
+                "env": "live",
+                "prev": null,
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "root": "7854ddcd13b4044dfc29c263607f115f12fe7f9aceeb9855e4623c7dec6f4127",
+                "seq": 1,
+                "server_time": "2026-11-17T10:30:00.250Z",
+                "size": 1,
+                "v": 1
+              },
+              "batch_hash": "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b",
+              "batch_sig": "_aP1N-bsBaYUxX6s9SlAW3MRdvEP6Ko9JGjZa4w-jPgIedpeUKOhDMS-MqOBOl6lbIyLCV_T3dWvSARY-qEuBQ",
+              "head": {
+                "agent": "agent-a",
+                "env": "live",
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "record_hash": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+                "seq": 1,
+                "server_time": "2026-11-17T10:30:00.250Z"
+              },
+              "head_sig": "Ea4MP2P3OeyK8gbsLpbdm74I4uO7XWEo8i-PsJlqHkYSvkxB7zp0EvPP95P9QpamQAG93_MGaQuJiQsooG04Bw",
+              "index": 0,
+              "proof": [],
+              "record_hash": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+              "ruling": {
+                "basis": "hold",
+                "batch_hash": "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b",
+                "fingerprints": 4,
+                "matched": [
+                  "payout-hold"
+                ],
+                "missing": [],
+                "mode": "enforce",
+                "reason": "Held: rule payout-hold of rule set version 3 holds the call; it waits for a person's approval in the console.",
+                "record_hash": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+                "rules": {
+                  "hash": "fa246d353fdaf8215cf2ab3a47f354d8cbcec2aa1625f7b35af9d2affce998f0",
+                  "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A",
+                  "version": 3
+                },
+                "ruling": "block",
+                "server_time": "2026-11-17T10:30:00.250Z",
+                "v": 1
+              },
+              "ruling_sig": "bCd9lPQkpJKCHbGAIjgyMF5tNIFw82oqFZ_4aXiz7IBPvKoG83DPPd6TnYZiM6ORSpduJNk2_UnQpZFamlVBDg",
+              "service_key_id": "24f6ed6acbfe1009"
+            },
+            "salt": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            "sig": "1d7Jhz5wrQJZW10tRPogkvYTr7sd3PSaQLPBxBwZX9VyolOQg9-VpJuFFKHZNldAfi5cIPFEZY1TzHE2cPTODA"
+          },
+          {
+            "content": {
+              "output": {
+                "paid": true
+              }
+            },
+            "envelope": {
+              "agent": "agent-a",
+              "checks": {
+                "ran": true,
+                "result": "allow",
+                "results": [],
+                "ruling": "approved"
+              },
+              "content_hash": "e1bd92e0b9a4b034da457f2cf3ae4d12b42cc60d356c5b36a03a9d6ad0c06807",
+              "env": "live",
+              "kind": "outcome",
+              "name": "approve_payout",
+              "prev": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "ref": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+              "seq": 2,
+              "time": "2026-11-17T10:30:01.000Z",
+              "v": 1
+            },
+            "key_id": "56475aa75463474c",
+            "receipt": {
+              "batch": {
+                "drand": null,
+                "env": "live",
+                "prev": "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b",
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "root": "beb18300114ca9b18f6a9e4c8c546f3596257509f24ec161ba3ccdc5a7f6a09b",
+                "seq": 2,
+                "server_time": "2026-11-17T10:30:01.500Z",
+                "size": 1,
+                "v": 1
+              },
+              "batch_hash": "6f6ead2841a8383732952b461d98db4f6e8f71151b9946d88e3a32f1199c6d35",
+              "batch_sig": "ABTyeP88lAPYwO58oR0BU9MIN4HgX4M5P6z1xdO2RqsuBYEOFd6zIoUNPy1EYx4CkMB4b5klUFQl004JTVSbCw",
+              "head": {
+                "agent": "agent-a",
+                "env": "live",
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "record_hash": "61bbaf21d757ba65ada37bacdff16235c2ef2a783bd284bf17686b6115aa9f15",
+                "seq": 2,
+                "server_time": "2026-11-17T10:30:01.500Z"
+              },
+              "head_sig": "diSWpF4Sp-KObSuhymvhCURdrsb0rtjTHIz-rpcb2085BBIGxXtGkYD8xfke3PAy7yjBgLGYIinSQK-C3RTtCg",
+              "index": 0,
+              "proof": [],
+              "record_hash": "61bbaf21d757ba65ada37bacdff16235c2ef2a783bd284bf17686b6115aa9f15",
+              "service_key_id": "24f6ed6acbfe1009"
+            },
+            "salt": "9677838199f12d36f5ee971d49f68abc",
+            "sig": "VZvfG761bLn1cZWz_7FlcnzsaKW5fCTJ-Y9DBLSdYGga7TkJJtX8_94BQGLaPXnwuCq_Cre0olBrOI6_trVWDg"
+          }
+        ],
+        "rule_sets": [
+          {
+            "rules": {
+              "addresses": {
+                "cidrs": [
+                  "10.20.0.0/16"
+                ],
+                "hosts": [
+                  "*.corp.example"
+                ]
+              },
+              "approved": null,
+              "default": "allow",
+              "env": "live",
+              "fail": {
+                "approve_payout": "closed"
+              },
+              "format": "signafaide-rules/1",
+              "issued": "2026-11-17T10:25:00.000Z",
+              "mode": "enforce",
+              "prev": "441af83caeccd0ae5211e919a4a6741c8cfcbc2771d45e3cdbb72ab65827f4d6",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "reviewed": {
+                "approve_payout": {
+                  "description": "15425cf5c9e9ea32024eb39f0955ae7690956e214b00b0aef1f45bf2bf604af3",
+                  "schema": "b63353bbf6114346ba137a7fc9825f45b09d09809959fcfeb6433c50f15e4c60"
+                }
+              },
+              "rules": [
+                {
+                  "about": "Agents never delete accounts.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "no-delete",
+                  "tools": [
+                    "delete_account"
+                  ],
+                  "when": []
+                },
+                {
+                  "about": "Payouts over 1000 need a person.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payout-limit",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/amount",
+                      "op": "gt",
+                      "value": 1000
+                    }
+                  ]
+                },
+                {
+                  "about": "Payouts over 200 wait for a person.",
+                  "action": "hold",
+                  "agents": null,
+                  "id": "payout-hold",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/amount",
+                      "op": "gt",
+                      "value": 200
+                    }
+                  ]
+                },
+                {
+                  "about": "Only GBP and EUR.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payout-currency",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/currency",
+                      "op": "not_in",
+                      "value": [
+                        "GBP",
+                        "EUR"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "about": "No payouts to country XX.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payee-country",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/payee/country",
+                      "op": "eq",
+                      "value": "XX"
+                    }
+                  ]
+                },
+                {
+                  "about": "At most 2 payouts a minute per agent.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payout-rate",
+                  "limit": {
+                    "calls": 2,
+                    "per": "agent_tool",
+                    "seconds": 60
+                  },
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": []
+                },
+                {
+                  "about": "Payees with an account id.",
+                  "action": "allow",
+                  "agents": null,
+                  "id": "known-payee",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/payee/id",
+                      "op": "prefix",
+                      "value": "acct_"
+                    }
+                  ]
+                },
+                {
+                  "about": "agent-b does not refund.",
+                  "action": "block",
+                  "agents": [
+                    "agent-b"
+                  ],
+                  "id": "bot-b-no-refunds",
+                  "tools": [
+                    "refund"
+                  ],
+                  "when": []
+                }
+              ],
+              "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A",
+              "stop": {
+                "agents": [
+                  "agent-b"
+                ],
+                "project": false
+              },
+              "version": 3
+            },
+            "service_key_id": "24f6ed6acbfe1009",
+            "sig": "vfzdewztk-Ai-fzLn04ZhbTkh9V_B2F3shnU7I2F4plls80gomtbzwJYEw9ZdwY1Dwt3e73QqmrQDPyEN4b3AA"
+          }
+        ],
+        "service_keys": [
+          {
+            "key_id": "24f6ed6acbfe1009",
+            "public_key": "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc",
+            "valid_from": "2026-11-01T00:00:00.000Z",
+            "valid_to": null
+          }
+        ],
+        "stops": [
+          {
+            "stop": {
+              "agent": null,
+              "by": {
+                "person": "usr_7",
+                "role": "developer"
+              },
+              "env": "live",
+              "prev": null,
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "seq": 1,
+              "stop": true,
+              "time": "2026-11-17T10:10:00.000Z",
+              "v": 1
+            },
+            "stop_sig": "pwUvkKkeOdjIKV-_gNl1OlzYUXeg7jQWqroTO5i3QXytN4FDTNZsGcWlJ0aTYvwDqTOw9MT0yLERlXIGyr6SCw"
+          },
+          {
+            "stop": {
+              "agent": null,
+              "by": {
+                "person": "usr_42",
+                "role": "admin"
+              },
+              "env": "live",
+              "prev": "54932fa03b0c6740a84ab9114716fad6a467ddcadac8784db72f906d19ff44a7",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "seq": 2,
+              "stop": false,
+              "time": "2026-11-17T10:12:00.000Z",
+              "v": 1
+            },
+            "stop_sig": "RgpqhfCqIpOKmg0j5nTD2tZX_eppvOhsWtnrhht04pwe63EddZcyIKLzafBkuLkDa3YVfHCDWgrhTCuLMRocDQ"
+          },
+          {
+            "stop": {
+              "agent": "agent-b",
+              "by": {
+                "person": "usr_7",
+                "role": "developer"
+              },
+              "env": "live",
+              "prev": "03396b31c52b956baff512fb2036dd15b4845d617469b3e9cbc4ac55f34bf38d",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "seq": 3,
+              "stop": true,
+              "time": "2026-11-17T10:20:00.000Z",
+              "v": 1
+            },
+            "stop_sig": "OGPCeUo99d7pGdMq3dfeYGAZxn4xEjAmbeHVxSlqIhzIVS-uBgf6sFtLgrTYuIwOjkz9BjCVv04iWxAgtOE6Bw"
+          }
+        ]
+      },
+      "tamper": "spec 1.3: a receipt has approval null and approval_sig null (an approval is absent or valid)"
+    },
+    {
+      "check": "batch_sig",
+      "first_failed": "batch_sig",
+      "pack": {
+        "agent_keys": [
+          {
+            "agent": "agent-a",
+            "key_id": "56475aa75463474c",
+            "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+            "valid_from": "2026-11-13T09:00:00.000Z",
+            "valid_to": null
+          }
+        ],
+        "anchors": [
+          {
+            "anchor": {
+              "bitcoin_block": null,
+              "created": "2026-11-17T11:00:00.000Z",
+              "keys_hash": "193e3353c2bcb0bff0086febef4660ecfc715d3b75c041c0e616b807e2db1553",
+              "ots": "AE9wZW5UaW1lc3RhbXBzAABQcm9vZgC/ieLohOiSlAEIFRn4wi+QEmB0P6RGrT4md3vc6nKbXJ32A+9ml4DthTDwEKChoqOkpaanqKmqq6ytrq8IAIPf4w0u+QyOIiFodHRwczovL2EucG9vbC5vcGVudGltZXN0YW1wcy5vcmc=",
+              "prev": null,
+              "root": "bc3da40ed7bfc07bf09e9f061ca9ec6bb125cc5b84b208f89da86049e2928d00",
+              "seq": 1,
+              "size": 2,
+              "status": "pending",
+              "v": 1
+            },
+            "anchor_sig": "Cj_dQDyToS9_TVRA-_z5A4-8J1h2bSX80IaBRfbChghR7MfWuFlLdET_QiVGltUlaPeBZaXZoYbM4K4NE9dSBw",
+            "paths": {
+              "6f6ead2841a8383732952b461d98db4f6e8f71151b9946d88e3a32f1199c6d35": {
+                "index": 1,
+                "path": [
+                  "fb858b1f0c3e3f176f609a5a79089cab822f15975e36103d3319c86dd7b116a2"
+                ]
+              },
+              "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b": {
+                "index": 0,
+                "path": [
+                  "c3b9d73e6b29ab3becc630605413dfafe1cd1e04eefe156a156a13b875066520"
+                ]
+              }
+            }
+          }
+        ],
+        "env": "live",
+        "export_sig": "VWSDiPoyC9Xue0jJaadsySTgmSCF5WjwKv9rx-K0F6BNNO1Sj2LdOxQSdYmy5i6BBZt7AyWPZBb3OJZCjUEeAQ",
+        "filter": {
+          "agents": null,
+          "from": null,
+          "to": null
+        },
+        "format": "signafaide-pack/1",
+        "generated": "2026-11-17T12:00:00.000Z",
+        "heads": [
+          {
+            "head": {
+              "agent": "agent-a",
+              "env": "live",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "record_hash": "61bbaf21d757ba65ada37bacdff16235c2ef2a783bd284bf17686b6115aa9f15",
+              "seq": 2,
+              "server_time": "2026-11-17T10:30:01.500Z"
+            },
+            "head_sig": "diSWpF4Sp-KObSuhymvhCURdrsb0rtjTHIz-rpcb2085BBIGxXtGkYD8xfke3PAy7yjBgLGYIinSQK-C3RTtCg"
+          }
+        ],
+        "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+        "records": [
+          {
+            "content": {
+              "input": {
+                "amount": 250,
+                "currency": "GBP",
+                "payee": {
+                  "country": "GB",
+                  "id": "acct_7"
+                }
+              },
+              "meta": {
+                "sdk": "python/0.4.0"
+              }
+            },
+            "disclosed": {
+              "/amount": 250,
+              "/currency": "GBP",
+              "/payee/country": "GB",
+              "/payee/id": "acct_7"
+            },
+            "disclosed_salt": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "envelope": {
+              "agent": "agent-a",
+              "checks": {
+                "call_id": "call_7",
+                "disclosed": [
+                  "/amount",
+                  "/currency",
+                  "/payee/country",
+                  "/payee/id"
+                ],
+                "disclosed_hash": "5d380a5bb48edf9c893efc04bdcaa6df51193874ecf7f1414567ceff7f46d25a",
+                "fail": "closed",
+                "fingerprints": 4,
+                "result": "note",
+                "results": [
+                  {
+                    "check": "secret",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "address",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "changed_tool",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "fingerprint",
+                    "found": [],
+                    "mode": "enforce",
+                    "result": "allow"
+                  },
+                  {
+                    "check": "rule",
+                    "enforce_result": "block",
+                    "matched": [
+                      "payout-hold"
+                    ],
+                    "mode": "watch",
+                    "result": "note",
+                    "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A"
+                  },
+                  {
+                    "check": "rule",
+                    "enforce_result": "block",
+                    "matched": [
+                      "big-payouts"
+                    ],
+                    "mode": "watch",
+                    "result": "note",
+                    "set": "local"
+                  }
+                ],
+                "rules": [
+                  {
+                    "hash": "fa246d353fdaf8215cf2ab3a47f354d8cbcec2aa1625f7b35af9d2affce998f0",
+                    "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A",
+                    "version": 3
+                  },
+                  {
+                    "hash": "8e1db674169d14449ce235b33a8bd2458c39e8b9b14e24c7af49e459b01ed984",
+                    "set": "local",
+                    "version": null
+                  }
+                ],
+                "strict": true,
+                "tool": {
+                  "description": "15425cf5c9e9ea32024eb39f0955ae7690956e214b00b0aef1f45bf2bf604af3",
+                  "schema": "b63353bbf6114346ba137a7fc9825f45b09d09809959fcfeb6433c50f15e4c60",
+                  "server": "32f7912e1c25ad6729ea2daff7a94d27e7433820862d8f0ca4ba5739c1f5d248",
+                  "tool": "7df5645ebac354418293972b9ed58444d0ad8f991150eccfa0da3db1c3902771"
+                }
+              },
+              "content_hash": "dcb59accf8335f552c8c9a15501dd4c31d243485e6e65d8b0e95c4b5f117f966",
+              "env": "live",
+              "kind": "decision",
+              "name": "approve_payout",
+              "prev": null,
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "ref": null,
+              "seq": 1,
+              "time": "2026-11-17T10:30:00.000Z",
+              "v": 1
+            },
+            "key_id": "56475aa75463474c",
+            "receipt": {
+              "approval": null,
+              "approval_sig": "ajmRaZPc4wroQze1O8ClQwJuFNjq9MeYC30sgnD4twKUhZu3iCNIEzd4Rd1JffBwPWef8N95QK8Y0ImN1BUCBQ",
+              "batch": {
+                "drand": null,
+                "env": "live",
+                "prev": null,
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "root": "7854ddcd13b4044dfc29c263607f115f12fe7f9aceeb9855e4623c7dec6f4127",
+                "seq": 1,
+                "server_time": "2026-11-17T10:30:00.250Z",
+                "size": 1,
+                "v": 1
+              },
+              "batch_hash": "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b",
+              "batch_sig": "_aP1N-bsBaYUxX6s9SlAW3MRdvEP6Ko9JGjZa4w-jPgIedpeUKOhDMS-MqOBOl6lbIyLCV_T3dWvSARY-qEuBQ",
+              "head": {
+                "agent": "agent-a",
+                "env": "live",
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "record_hash": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+                "seq": 1,
+                "server_time": "2026-11-17T10:30:00.250Z"
+              },
+              "head_sig": "Ea4MP2P3OeyK8gbsLpbdm74I4uO7XWEo8i-PsJlqHkYSvkxB7zp0EvPP95P9QpamQAG93_MGaQuJiQsooG04Bw",
+              "index": 0,
+              "proof": [],
+              "record_hash": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+              "ruling": {
+                "basis": "hold",
+                "batch_hash": "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b",
+                "fingerprints": 4,
+                "matched": [
+                  "payout-hold"
+                ],
+                "missing": [],
+                "mode": "enforce",
+                "reason": "Held: rule payout-hold of rule set version 3 holds the call; it waits for a person's approval in the console.",
+                "record_hash": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+                "rules": {
+                  "hash": "fa246d353fdaf8215cf2ab3a47f354d8cbcec2aa1625f7b35af9d2affce998f0",
+                  "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A",
+                  "version": 3
+                },
+                "ruling": "block",
+                "server_time": "2026-11-17T10:30:00.250Z",
+                "v": 1
+              },
+              "ruling_sig": "bCd9lPQkpJKCHbGAIjgyMF5tNIFw82oqFZ_4aXiz7IBPvKoG83DPPd6TnYZiM6ORSpduJNk2_UnQpZFamlVBDg",
+              "service_key_id": "24f6ed6acbfe1009"
+            },
+            "salt": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            "sig": "1d7Jhz5wrQJZW10tRPogkvYTr7sd3PSaQLPBxBwZX9VyolOQg9-VpJuFFKHZNldAfi5cIPFEZY1TzHE2cPTODA"
+          },
+          {
+            "content": {
+              "output": {
+                "paid": true
+              }
+            },
+            "envelope": {
+              "agent": "agent-a",
+              "checks": {
+                "ran": true,
+                "result": "allow",
+                "results": [],
+                "ruling": "approved"
+              },
+              "content_hash": "e1bd92e0b9a4b034da457f2cf3ae4d12b42cc60d356c5b36a03a9d6ad0c06807",
+              "env": "live",
+              "kind": "outcome",
+              "name": "approve_payout",
+              "prev": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "ref": "45cd531bc3f7d68fb6869f58d5f8d722588006fb5877d895fb3694ae235a45e6",
+              "seq": 2,
+              "time": "2026-11-17T10:30:01.000Z",
+              "v": 1
+            },
+            "key_id": "56475aa75463474c",
+            "receipt": {
+              "batch": {
+                "drand": null,
+                "env": "live",
+                "prev": "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b",
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "root": "beb18300114ca9b18f6a9e4c8c546f3596257509f24ec161ba3ccdc5a7f6a09b",
+                "seq": 2,
+                "server_time": "2026-11-17T10:30:01.500Z",
+                "size": 1,
+                "v": 1
+              },
+              "batch_hash": "6f6ead2841a8383732952b461d98db4f6e8f71151b9946d88e3a32f1199c6d35",
+              "batch_sig": "ABTyeP88lAPYwO58oR0BU9MIN4HgX4M5P6z1xdO2RqsuBYEOFd6zIoUNPy1EYx4CkMB4b5klUFQl004JTVSbCw",
+              "head": {
+                "agent": "agent-a",
+                "env": "live",
+                "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+                "record_hash": "61bbaf21d757ba65ada37bacdff16235c2ef2a783bd284bf17686b6115aa9f15",
+                "seq": 2,
+                "server_time": "2026-11-17T10:30:01.500Z"
+              },
+              "head_sig": "diSWpF4Sp-KObSuhymvhCURdrsb0rtjTHIz-rpcb2085BBIGxXtGkYD8xfke3PAy7yjBgLGYIinSQK-C3RTtCg",
+              "index": 0,
+              "proof": [],
+              "record_hash": "61bbaf21d757ba65ada37bacdff16235c2ef2a783bd284bf17686b6115aa9f15",
+              "service_key_id": "24f6ed6acbfe1009"
+            },
+            "salt": "9677838199f12d36f5ee971d49f68abc",
+            "sig": "VZvfG761bLn1cZWz_7FlcnzsaKW5fCTJ-Y9DBLSdYGga7TkJJtX8_94BQGLaPXnwuCq_Cre0olBrOI6_trVWDg"
+          }
+        ],
+        "rule_sets": [
+          {
+            "rules": {
+              "addresses": {
+                "cidrs": [
+                  "10.20.0.0/16"
+                ],
+                "hosts": [
+                  "*.corp.example"
+                ]
+              },
+              "approved": null,
+              "default": "allow",
+              "env": "live",
+              "fail": {
+                "approve_payout": "closed"
+              },
+              "format": "signafaide-rules/1",
+              "issued": "2026-11-17T10:25:00.000Z",
+              "mode": "enforce",
+              "prev": "441af83caeccd0ae5211e919a4a6741c8cfcbc2771d45e3cdbb72ab65827f4d6",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "reviewed": {
+                "approve_payout": {
+                  "description": "15425cf5c9e9ea32024eb39f0955ae7690956e214b00b0aef1f45bf2bf604af3",
+                  "schema": "b63353bbf6114346ba137a7fc9825f45b09d09809959fcfeb6433c50f15e4c60"
+                }
+              },
+              "rules": [
+                {
+                  "about": "Agents never delete accounts.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "no-delete",
+                  "tools": [
+                    "delete_account"
+                  ],
+                  "when": []
+                },
+                {
+                  "about": "Payouts over 1000 need a person.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payout-limit",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/amount",
+                      "op": "gt",
+                      "value": 1000
+                    }
+                  ]
+                },
+                {
+                  "about": "Payouts over 200 wait for a person.",
+                  "action": "hold",
+                  "agents": null,
+                  "id": "payout-hold",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/amount",
+                      "op": "gt",
+                      "value": 200
+                    }
+                  ]
+                },
+                {
+                  "about": "Only GBP and EUR.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payout-currency",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/currency",
+                      "op": "not_in",
+                      "value": [
+                        "GBP",
+                        "EUR"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "about": "No payouts to country XX.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payee-country",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/payee/country",
+                      "op": "eq",
+                      "value": "XX"
+                    }
+                  ]
+                },
+                {
+                  "about": "At most 2 payouts a minute per agent.",
+                  "action": "block",
+                  "agents": null,
+                  "id": "payout-rate",
+                  "limit": {
+                    "calls": 2,
+                    "per": "agent_tool",
+                    "seconds": 60
+                  },
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": []
+                },
+                {
+                  "about": "Payees with an account id.",
+                  "action": "allow",
+                  "agents": null,
+                  "id": "known-payee",
+                  "tools": [
+                    "approve_payout"
+                  ],
+                  "when": [
+                    {
+                      "field": "/payee/id",
+                      "op": "prefix",
+                      "value": "acct_"
+                    }
+                  ]
+                },
+                {
+                  "about": "agent-b does not refund.",
+                  "action": "block",
+                  "agents": [
+                    "agent-b"
+                  ],
+                  "id": "bot-b-no-refunds",
+                  "tools": [
+                    "refund"
+                  ],
+                  "when": []
+                }
+              ],
+              "set": "rs_01JD2K8Z5X3V7N2M4K6H8G0F1A",
+              "stop": {
+                "agents": [
+                  "agent-b"
+                ],
+                "project": false
+              },
+              "version": 3
+            },
+            "service_key_id": "24f6ed6acbfe1009",
+            "sig": "vfzdewztk-Ai-fzLn04ZhbTkh9V_B2F3shnU7I2F4plls80gomtbzwJYEw9ZdwY1Dwt3e73QqmrQDPyEN4b3AA"
+          }
+        ],
+        "service_keys": [
+          {
+            "key_id": "24f6ed6acbfe1009",
+            "public_key": "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc",
+            "valid_from": "2026-11-01T00:00:00.000Z",
+            "valid_to": null
+          }
+        ],
+        "stops": [
+          {
+            "stop": {
+              "agent": null,
+              "by": {
+                "person": "usr_7",
+                "role": "developer"
+              },
+              "env": "live",
+              "prev": null,
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "seq": 1,
+              "stop": true,
+              "time": "2026-11-17T10:10:00.000Z",
+              "v": 1
+            },
+            "stop_sig": "pwUvkKkeOdjIKV-_gNl1OlzYUXeg7jQWqroTO5i3QXytN4FDTNZsGcWlJ0aTYvwDqTOw9MT0yLERlXIGyr6SCw"
+          },
+          {
+            "stop": {
+              "agent": null,
+              "by": {
+                "person": "usr_42",
+                "role": "admin"
+              },
+              "env": "live",
+              "prev": "54932fa03b0c6740a84ab9114716fad6a467ddcadac8784db72f906d19ff44a7",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "seq": 2,
+              "stop": false,
+              "time": "2026-11-17T10:12:00.000Z",
+              "v": 1
+            },
+            "stop_sig": "RgpqhfCqIpOKmg0j5nTD2tZX_eppvOhsWtnrhht04pwe63EddZcyIKLzafBkuLkDa3YVfHCDWgrhTCuLMRocDQ"
+          },
+          {
+            "stop": {
+              "agent": "agent-b",
+              "by": {
+                "person": "usr_7",
+                "role": "developer"
+              },
+              "env": "live",
+              "prev": "03396b31c52b956baff512fb2036dd15b4845d617469b3e9cbc4ac55f34bf38d",
+              "project": "prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D",
+              "seq": 3,
+              "stop": true,
+              "time": "2026-11-17T10:20:00.000Z",
+              "v": 1
+            },
+            "stop_sig": "OGPCeUo99d7pGdMq3dfeYGAZxn4xEjAmbeHVxSlqIhzIVS-uBgf6sFtLgrTYuIwOjkz9BjCVv04iWxAgtOE6Bw"
+          }
+        ]
+      },
+      "tamper": "spec 1.3: a receipt has approval null beside its approval_sig"
+    },
+    {
+      "check": "batch_sig",
+      "first_failed": "batch_sig",
+      "pack": {
+        "agent_keys": [
+          {
+            "agent": "agent-a",
+            "key_id": "56475aa75463474c",
+            "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+            "valid_from": "2026-11-13T09:00:00.000Z",
+            "valid_to": null
+          }
+        ],
+        "anchors": [
+          {
+            "anchor": {
+              "bitcoin_block": null,
+              "created": "2026-11-17T11:00:00.000Z",
+              "keys_hash": "193e3353c2bcb0bff0086febef4660ecfc715d3b75c041c0e616b807e2db1553",
+              "ots": "AE9wZW5UaW1lc3RhbXBzAABQcm9vZgC/ieLohOiSlAEIFRn4wi+QEmB0P6RGrT4md3vc6nKbXJ32A+9ml4DthTDwEKChoqOkpaanqKmqq6ytrq8IAIPf4w0u+QyOIiFodHRwczovL2EucG9vbC5vcGVudGltZXN0YW1wcy5vcmc=",
+              "prev": null,
+              "root": "bc3da40ed7bfc07bf09e9f061ca9ec6bb125cc5b84b208f89da86049e2928d00",
+              "seq": 1,
+              "size": 2,
+              "status": "pending",
+              "v": 1
+            },
+            "anchor_sig": "Cj_dQDyToS9_TVRA-_z5A4-8J1h2bSX80IaBRfbChghR7MfWuFlLdET_QiVGltUlaPeBZaXZoYbM4K4NE9dSBw",
+            "paths": {
+              "6f6ead2841a8383732952b461d98db4f6e8f71151b9946d88e3a32f1199c6d35": {
+                "index": 1,
+                "path": [
+                  "fb858b1f0c3e3f176f609a5a79089cab822f15975e36103d3319c86dd7b116a2"
+                ]
+              },
+              "b8fd53428724821359ab5fef1f5f40337d634a646e3aa6fbb31fea30b48dfd7b": {
+                "index": 0,
+                "path": [
+                  "c3b9d73e6b29ab3becc630605413dfafe1cd1e04eefe156a156a13b875066520"
+                ]
+              }
+            }
+          }
+        ],
+        "env": "live",
+        "export_sig": "VWSDiPoyC9Xue0jJaadsySTgmSCF5WjwKv9rx-K0F6BNNO1Sj2LdOxQSdYmy5i6BBZt7AyWPZBb3OJZCjUEeAQ",
         "filter": {
           "agents": null,
           "from": null,
@@ -54100,7 +55842,7 @@
           }
         ],
         "env": "live",
-        "export_sig": "dysFs9WMPkRm-Zy8-neQq-nRwTScVXPWii-gkjOfjJTpjCWAfohW8-o-QmyK7bHjf7K37sgN6nkpTQjzC9-xCg",
+        "export_sig": "VWSDiPoyC9Xue0jJaadsySTgmSCF5WjwKv9rx-K0F6BNNO1Sj2LdOxQSdYmy5i6BBZt7AyWPZBb3OJZCjUEeAQ",
         "filter": {
           "agents": null,
           "from": null,
@@ -78971,7 +80713,7 @@
           }
         ],
         "env": "live",
-        "export_sig": "dysFs9WMPkRm-Zy8-neQq-nRwTScVXPWii-gkjOfjJTpjCWAfohW8-o-QmyK7bHjf7K37sgN6nkpTQjzC9-xCg",
+        "export_sig": "VWSDiPoyC9Xue0jJaadsySTgmSCF5WjwKv9rx-K0F6BNNO1Sj2LdOxQSdYmy5i6BBZt7AyWPZBb3OJZCjUEeAQ",
         "filter": {
           "agents": null,
           "from": null,
@@ -79666,7 +81408,7 @@
           }
         ],
         "env": "live",
-        "export_sig": "dysFs9WMPkRm-Zy8-neQq-nRwTScVXPWii-gkjOfjJTpjCWAfohW8-o-QmyK7bHjf7K37sgN6nkpTQjzC9-xCg",
+        "export_sig": "VWSDiPoyC9Xue0jJaadsySTgmSCF5WjwKv9rx-K0F6BNNO1Sj2LdOxQSdYmy5i6BBZt7AyWPZBb3OJZCjUEeAQ",
         "filter": {
           "agents": null,
           "from": null,

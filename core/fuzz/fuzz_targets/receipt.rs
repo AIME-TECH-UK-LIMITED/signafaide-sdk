@@ -10,6 +10,8 @@ use signafaide_core::keyset;
 use std::sync::LazyLock;
 
 struct Fixture {
+    project: String,
+    env: String,
     keys: Vec<signafaide_core::KeyEntry>,
     revoked: Vec<String>,
     tool: String,
@@ -23,6 +25,11 @@ static FIXTURE: LazyLock<Fixture> = LazyLock::new(|| {
     let (keys, revoked) = keyset::load(&c["keys"].to_string()).unwrap();
     let case = &c["cases"][0];
     Fixture {
+        project: case["project"]
+            .as_str()
+            .unwrap_or("prj_01JCZQ8Z5X3V7N2M4K6H8G0F1D")
+            .to_string(),
+        env: case["env"].as_str().unwrap_or("live").to_string(),
         keys,
         revoked,
         tool: case["tool"].as_str().unwrap_or("approve_payout").to_string(),
@@ -49,6 +56,8 @@ fuzz_target!(|data: &[u8]| {
     }
     let f = &*FIXTURE;
     let side = ToolSide {
+        project: &f.project,
+        env: &f.env,
         tool: &f.tool,
         arguments: &f.arguments,
         agents: None,

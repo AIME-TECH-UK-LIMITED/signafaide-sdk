@@ -804,6 +804,14 @@ def export_statement(pack: dict) -> dict:
             out["stops"] = [hash_json(e["stop"]) for e in pack["stops"]]
         except (KeyError, TypeError) as e:
             raise ValueError("a stops entry has no stop") from e
+    # Spec 1.3 (§12.2): every approval a record carries, so none can be taken out.
+    approvals = [
+        hash_json(r["receipt"]["approval"])
+        for r in pack.get("records") or []
+        if isinstance(r, dict) and isinstance(r.get("receipt"), dict) and "approval" in r["receipt"]
+    ]
+    if approvals:
+        out["approvals"] = approvals
     return out
 
 
@@ -1691,10 +1699,12 @@ class _Verifier:
         for label, r, _h in shipped:
             rc = r["receipt"]
             item = f"approval on {label}"
+            # As the Rust core reads it: `approval` is present when its key is (null included, which
+            # then fails); `approval_sig: null` is an absent signature (§12.2).
             a, sig = rc.get("approval"), rc.get("approval_sig")
-            if a is None and sig is None:
+            if "approval" not in rc and sig is None:
                 continue
-            if a is None or sig is None:
+            if "approval" not in rc or sig is None:
                 acc.fail(item, "approval and approval_sig come together")
                 continue
             acc.checked += 1

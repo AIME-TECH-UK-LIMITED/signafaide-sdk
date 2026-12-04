@@ -2259,6 +2259,26 @@ export class ChecksState {
   /** Spec 1.3 (§12.2): a held call waits for a person's signed approval in the console, up to its
    * hold timeout. Approved: it runs, handed the check receipt (outcome ruling `approved`).
    * Rejected: `blocked`. No decision in time: `hold_expired`. */
+  /** Spec 1.3 (§12.3): a stop switched on while the call was held wins over the approval. The rule
+   * set is fetched again (the hold can last 15 minutes), and the held one decides. */
+  private async stoppedAfterApproval(agent: string, tool: string): Promise<CheckError | null> {
+    try {
+      await this.pullRules(true, true);
+    } catch {
+      // the held rule set still decides
+    }
+    const rs = this.heldRules();
+    const codes = C.stopCodes(rs, agent);
+    if (!codes.length) return null;
+    const v = rs && typeof rs.version === "number" ? rs.version : null;
+    const whom = codes.includes("agent") ? "this agent" : "this project";
+    return new SignafaideBlocked(
+      `${tool} did not run: a person approved it, but the emergency stop is on for ${whom} (rule set version ${v}). An admin lifts it in the console.`,
+      "blocked",
+      { check: "stop", rulesVersion: v, tool, ruledBy: "client" },
+    );
+  }
+
   private async awaitApproval(
     h: string,
     name: string,
@@ -2298,7 +2318,14 @@ export class ChecksState {
               ),
             ];
           plan.receipt = this.receiptFor(ans, plan, h);
-          if (plan.receipt) return ["approved", null];
+          if (plan.receipt) {
+            const stopped = await this.stoppedAfterApproval(a.agent, tool);
+            if (stopped) {
+              plan.receipt = undefined;
+              return ["block", stopped];
+            }
+            return ["approved", null];
+          }
         }
         if (typeof ans.interval === "number" && ans.interval >= 1 && ans.interval <= 60) interval = ans.interval * 1000;
       }

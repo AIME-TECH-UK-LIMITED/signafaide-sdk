@@ -228,7 +228,7 @@ from signafaide import protect, requires_receipt
 def approve_payout(amount: int, payee: str) -> str: ...
 ```
 
-A refused call raises `ReceiptRefused` (`code` `receipt_refused`, `reason` such as `missing` or `other_arguments`). Receipts need strict mode with the witness reachable. For an MCP server written in Python, read the receipt from the request with `receipt_from_mcp(params)` and pass it to `check_receipt`. A rule whose action is `hold` makes a protected call wait up to 15 minutes for a person to approve it in the console; the console's emergency stop blocks every protected tool. See https://signafaide.co.uk/docs/receipts and https://signafaide.co.uk/docs/approvals-and-stop.
+A refused call raises `ReceiptRefused` (`code` `receipt_refused`, `reason` such as `missing`, `other_project` or `other_arguments`). Receipts need strict mode with the witness reachable; a strict call under `fail: open` that got no ruling has none. The tool side refuses a receipt for another project or env: it uses the project the SDK on that machine learned for its API key, or the `project` and `env` you give (`requires_receipt(project=..., env=...)`). A receipt is used once per machine: behind a load balancer, share `used_dir` between the machines or make the call idempotent. For an MCP server written in Python, read the receipt from the request with `receipt_from_mcp(params)` and pass it to `check_receipt`. A rule whose action is `hold` makes a protected call wait up to 15 minutes for a person to approve it in the console; the console's emergency stop blocks every protected tool. See https://signafaide.co.uk/docs/receipts and https://signafaide.co.uk/docs/approvals-and-stop.
 
 ## Calls with uncertain outcomes
 

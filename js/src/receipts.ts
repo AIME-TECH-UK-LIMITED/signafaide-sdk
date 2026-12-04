@@ -18,6 +18,8 @@ import { serviceKeySet } from "./verifier.js";
 import PINNED from "../service-keys.json";
 import { namedInput, toJsonable } from "./record.js";
 import { argsHash, currentReceipt, type CheckReceiptPass } from "./receipt-context.js";
+import { currentRecorder } from "./runtime.js";
+import { PENDING, State, readEnvFile } from "./state.js";
 
 export { argsHash, currentReceipt, type CheckReceiptPass };
 
@@ -32,6 +34,7 @@ export const REASONS = [
   "missing",
   "malformed",
   "not_signed",
+  "other_project",
   "other_tool",
   "other_agent",
   "other_arguments",
@@ -96,6 +99,9 @@ function receiptOk(r: unknown): r is Record<string, any> {
 const PINNED_SET = serviceKeySet(PINNED as any);
 
 export interface VerifyOptions {
+  /** The tool side's own project and env: a receipt for another one is refused (`other_project`). */
+  project: string;
+  env: string;
   /** The declared name (§2.6) of the tool being called. */
   tool: string;
   /** The arguments the tool is about to run with, as the SDK records them. */
@@ -138,6 +144,7 @@ export function verifyReceipt(receipt: unknown, o: VerifyOptions): RefusalReason
     )
   )
     return "not_signed";
+  if (r.project !== o.project || r.env !== o.env) return "other_project";
   if (r.tool !== o.tool) return "other_tool";
   if (o.agents && !o.agents.includes(r.agent)) return "other_agent";
   let same: boolean;
@@ -212,9 +219,11 @@ function testMode(): boolean {
 /** The sentence a tool side gives with a refusal (§12.1). */
 export function refusalMessage(tool: string, reason: string): string {
   const why: Record<string, string> = {
-    missing: "the call came without a check receipt",
+    missing:
+      "the call came without a check receipt (a call with no ruling has none: a strict tool under fail: open whose witness did not answer in time, test mode, or no API key)",
     malformed: "its check receipt is malformed",
     not_signed: "its check receipt is not signed by a service key of the witness",
+    other_project: "its check receipt is for another project or env than this tool serves",
     other_tool: "its check receipt is for another tool",
     other_agent: "its check receipt is for an agent this tool does not accept",
     other_arguments: "its check receipt is for other arguments than the call has",
@@ -227,10 +236,39 @@ export function refusalMessage(tool: string, reason: string): string {
   );
 }
 
+/** The project and env this machine's SDK learned for its API key (`SIGNAFAIDE_API_KEY`, from the
+ * environment or `.env`), or null while it has not learned them (§12.1: the tool side refuses a
+ * receipt for another project or env, so it must know its own). */
+export function ownProject(): { project: string; env: string } | null {
+  try {
+    const rec = currentRecorder(); // the recorder this process already uses, if any (never made here)
+    const st = rec ? rec.state : State.discover();
+    const key = (
+      (rec
+        ? rec.rawApiKey
+        : process.env.SIGNAFAIDE_API_KEY || readEnvFile(path.join(st.root, ".env")).SIGNAFAIDE_API_KEY) ?? ""
+    ).trim();
+    const bucket = key ? st.bucket(key) : "";
+    if (!bucket || bucket.startsWith(PENDING + "/")) return null;
+    const [project, env] = bucket.split("/");
+    return { project, env };
+  } catch {
+    return null;
+  }
+}
+
+const unknownProject = (tool: string): string =>
+  `${tool} did not run: this tool side does not know its own project and env, so it cannot tell a receipt ` +
+  "for it from one for another project. Pass project and env (requireReceipt(fn, { project, env })), or run it " +
+  "where the SDK has learned the project of SIGNAFAIDE_API_KEY.";
+
 export interface CheckOptions {
   tool: string;
   arguments: unknown;
   agents?: readonly string[] | null;
+  /** The tool side's own project and env (default: `ownProject()`). */
+  project?: string;
+  env?: string;
   keys?: C.ServiceKey[];
   used?: UsedReceipts;
 }
@@ -241,7 +279,13 @@ export interface CheckOptions {
 export function checkReceipt(receipt: unknown, o: CheckOptions): Record<string, any> | null {
   const used = o.used ?? DEFAULT_USED;
   if ((receipt === null || receipt === undefined) && testMode()) return null;
-  let why = verifyReceipt(receipt, { ...o, seen: used.seen });
+  let { project, env } = o;
+  const own = receipt !== null && receipt !== undefined && (!project || !env) ? ownProject() : null;
+  if (own) [project, env] = [project || own.project, env || own.env];
+  let why = verifyReceipt(receipt, { ...o, project: project ?? "", env: env ?? "", seen: used.seen });
+  // The earlier reasons stand; past them, a tool side that does not know its own project refuses
+  // every receipt, and says how to name it.
+  if (why === "other_project" && (!project || !env)) throw new ReceiptRefused(unknownProject(o.tool), why, o.tool);
   const r = why === null ? (receipt as CheckReceiptPass).check_receipt : null;
   if (r && !used.take(r.record_hash, timeMs(r.expires))) why = "reused";
   if (why !== null) throw new ReceiptRefused(refusalMessage(o.tool, why), why, o.tool);
@@ -261,8 +305,12 @@ export interface RequireReceiptOptions {
   /** The agents that may call the tool. */
   agents?: readonly string[];
   keys?: C.ServiceKey[];
-  /** A directory shared by every process that serves the tool, so a receipt is used once. */
+  /** A directory shared by every process that serves the tool, so a receipt is used once on this
+   * machine (several machines behind a load balancer can each accept it once within its 5 minutes). */
   usedDir?: string;
+  /** The tool side's own project and env (default: what this machine's SDK learned for its API key). */
+  project?: string;
+  env?: string;
   /** The names of the positional arguments, as given to `protect` or `record` (`args`). */
   args?: readonly string[];
 }
@@ -284,6 +332,8 @@ export function requireReceipt<A extends unknown[], R>(
       agents: opts.agents ?? null,
       keys: opts.keys,
       used,
+      project: opts.project,
+      env: opts.env,
     });
   };
   // An async function stays async, so the SDK's wrapper around it can wait for the ruling.
@@ -318,6 +368,8 @@ export function receiptGuard<E extends { _meta?: Record<string, unknown> } | und
       agents: opts.agents ?? null,
       keys: opts.keys,
       used,
+      project: opts.project,
+      env: opts.env,
     });
     return handler(args, extra);
   };

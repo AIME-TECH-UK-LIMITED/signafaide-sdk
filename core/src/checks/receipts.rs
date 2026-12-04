@@ -17,10 +17,11 @@ pub const MAX_CLOCK_SKEW_MS: i64 = 300_000;
 pub const MCP_META_KEY: &str = "uk.co.signafaide/receipt";
 
 /// The reasons the tool side refuses a call (§12.1), in the order it checks them.
-pub const REASONS: [&str; 8] = [
+pub const REASONS: [&str; 9] = [
     "missing",
     "malformed",
     "not_signed",
+    "other_project",
     "other_tool",
     "other_agent",
     "other_arguments",
@@ -305,6 +306,10 @@ pub fn check_receipt(
 
 /// What the tool side knows when it checks a receipt (§12.1).
 pub struct ToolSide<'a> {
+    /// The tool side's own project and env: from its API key, or given to it. A receipt for
+    /// another project or env is refused (`other_project`), whatever else it says.
+    pub project: &'a str,
+    pub env: &'a str,
     /// The declared name (§2.6) of the tool being called.
     pub tool: &'a str,
     /// The arguments the tool is about to run with, as the client recorded them (`input`).
@@ -371,6 +376,9 @@ pub fn verify_receipt(pass: Option<&Value>, side: &ToolSide, seen: &dyn Fn(&str)
     {
         return Some("not_signed");
     }
+    if r["project"].as_str() != Some(side.project) || r["env"].as_str() != Some(side.env) {
+        return Some("other_project");
+    }
     if r["tool"].as_str() != Some(side.tool) {
         return Some("other_tool");
     }
@@ -412,9 +420,10 @@ pub fn verify_receipt(pass: Option<&Value>, side: &ToolSide, seen: &dyn Fn(&str)
 /// through signafAIde in strict mode with the witness reachable.
 pub fn refusal_message(tool: &str, reason: &str) -> String {
     let why = match reason {
-        "missing" => "the call came without a check receipt",
+        "missing" => "the call came without a check receipt (a call with no ruling has none: a strict tool under fail: open whose witness did not answer in time, test mode, or no API key)",
         "malformed" => "its check receipt is malformed",
         "not_signed" => "its check receipt is not signed by a service key of the witness",
+        "other_project" => "its check receipt is for another project or env than this tool serves",
         "other_tool" => "its check receipt is for another tool",
         "other_agent" => "its check receipt is for an agent this tool does not accept",
         "other_arguments" => "its check receipt is for other arguments than the call has",

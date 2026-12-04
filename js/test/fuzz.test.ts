@@ -122,6 +122,8 @@ describe("fuzz: the verifier's parsing", () => {
         let reason: unknown;
         survives(() => {
           reason = R.verifyReceipt(receipt, {
+            project: c.project,
+            env: c.env,
             tool: c.tool,
             arguments: c.arguments,
             agents: c.agents,

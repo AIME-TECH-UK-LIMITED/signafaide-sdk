@@ -709,6 +709,21 @@ describe("gateway: tool-call checks (spec §8)", () => {
     await s.close();
   });
 
+  it("spec 1.3: a strict call under fail: open with no ruling has no receipt and is not forwarded; the refusal names fail: open", async () => {
+    await ctx.rec.createSandbox();
+    ctx.service.noRuling = true;
+    writeChecks({ tools: { echo: { strict: true, fail: "open" } } });
+    const s = new Session({});
+    s.call(1, "echo", { a: 1 });
+    const refused = await s.answer(1);
+    expect(refused.error.data).toEqual({ signafaide: "receipt_refused" });
+    expect(refused.error.message).toMatch(/fail: open and had no ruling/);
+    await s.settled();
+    expect(s.seen().filter((l) => l.includes("tools/call"))).toEqual([]);
+    expect(calls().at(-1)!.envelope.checks).toMatchObject({ ran: false, ruling: "none" });
+    await s.close();
+  });
+
   it("SDK 0.5.2: a tool protected from the console is strict through the gateway, with no checks file and no --strict", async () => {
     await ctx.rec.createSandbox();
     ctx.service.publishRules(ctx.rec.apiKey!, [], { protect: { echo: { fail: "closed" } } });

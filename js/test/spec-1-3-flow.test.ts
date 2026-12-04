@@ -50,6 +50,31 @@ describe("spec 1.3 with the witness", () => {
     expect(e.reason).toBe("missing");
   });
 
+  it("a witness before spec 1.3 (it refuses args_hash): strict calls still run, without a receipt, and it is told once", async () => {
+    ctx.service.publishRules(ctx.rec.apiKey!, []);
+    ctx.service.pre13 = true;
+    writeChecks(ctx.root, { tools: { pay: { strict: true } } });
+    await ctx.rec.checks.pullRules();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const pay = record(async (a: { amount: number }) => `paid ${a.amount}`, { name: "pay" });
+      expect(await pay({ amount: 10 })).toBe("paid 10");
+      expect(await pay({ amount: 11 })).toBe("paid 11");
+      // refused once; the records went again without it, and the second call sent none
+      expect(ctx.service.refusedArgsHash).toBe(1);
+      expect(records().at(-2)!.receipt!.ruling!.ruling).toBe("allow");
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes("predates spec 1.3"))).toHaveLength(1);
+      // a tool that requires a receipt refuses such a call (it has none)
+      const inner = requireReceipt(async (a: { amount: number }) => `paid ${a.amount}`, { tool: "pay" });
+      const e = await caught(record(inner, { name: "pay" })({ amount: 12 }));
+      expect(e).toBeInstanceOf(ReceiptRefused);
+      expect(e.reason).toBe("missing");
+    } finally {
+      warn.mockRestore();
+      ctx.service.pre13 = false;
+    }
+  });
+
   it("a held call runs once a person approves it, with the approved arguments", async () => {
     ctx.service.publishRules(ctx.rec.apiKey!, [
       {
@@ -79,6 +104,33 @@ describe("spec 1.3 with the witness", () => {
     const o = records().at(-1)!;
     expect(o.envelope.checks!.ruling).toBe("approved");
     expect(o.envelope.checks!.ran).toBe(true);
+  });
+
+  it("a stop switched on while the call is held wins over the approval", async () => {
+    const hold = [{ id: "all", about: "", action: "hold", tools: ["pay"], agents: null, when: [] }];
+    ctx.service.publishRules(ctx.rec.apiKey!, hold);
+    writeChecks(ctx.root, { tools: { pay: { strict: true } } });
+    await ctx.rec.checks.pullRules();
+    const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    let ran = false;
+    const pay = record(
+      async () => {
+        ran = true;
+      },
+      { name: "pay" },
+    );
+    const run = caught(pay());
+    await vi.waitFor(() => expect(ctx.service.held.size).toBe(1), { timeout: 10_000 });
+    // the stop goes on while the call waits; a witness that still approves hands out a receipt,
+    // which the client must not use
+    ctx.service.publishRules(ctx.rec.apiKey!, hold, { stop: { project: true, agents: [] } });
+    ctx.service.decide([...ctx.service.held.keys()][0], "approve");
+    const e = (await run) as CheckError;
+    err.mockRestore();
+    expect(e.code).toBe("blocked");
+    expect(e.check).toBe("stop");
+    expect(e.message).toContain("approved it, but the emergency stop is on");
+    expect(ran).toBe(false);
   });
 
   it("a rejected held call does not run", async () => {

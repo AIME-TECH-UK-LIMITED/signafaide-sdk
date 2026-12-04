@@ -37,6 +37,7 @@ import { recordHash, type SignedRecord } from "./records.js";
 import { configure, recordingDisabled, type Recorder } from "./runtime.js";
 import { VERSION } from "./version.js";
 import { MCP_META_KEY, argsHash, refusalMessage, verifyReceipt } from "./receipts.js";
+import { PENDING } from "./state.js";
 import type { CallNote } from "./checks.js";
 import { noteLine } from "./notes.js";
 import {
@@ -626,7 +627,23 @@ class Gateway {
       // Spec 1.3 (§12.1): the gateway hands the server the check receipt in `_meta`, and forwards
       // the call only when it verifies for this tool and these arguments (test mode has no ruling).
       if (!this.rec.test) {
+        // A strict call under fail: open that got no ruling in time has no receipt: the gateway
+        // does not forward it, and says why (§12.1), rather than let the server refuse it unexplained.
+        if (ruling === "none" && !plan.receipt)
+          return refuse(
+            new CheckError(
+              `${name} was not forwarded: it is strict with fail: open and had no ruling in time, so it has no check receipt. ` +
+                "The gateway forwards a strict call only with a receipt; make the witness reachable, or make the tool not strict.",
+              "receipt_refused",
+            ),
+            ruling,
+            call,
+          );
+        const own = this.rec.state.bucket(this.rec.apiKey);
+        const [project, env] = own.startsWith(PENDING + "/") ? ["", ""] : own.split("/");
         const why = verifyReceipt(plan.receipt ?? null, {
+          project,
+          env,
           tool: name,
           arguments: toJsonable(msg.params?.arguments) ?? null,
           keys: this.rec.checks.allServiceKeys(),

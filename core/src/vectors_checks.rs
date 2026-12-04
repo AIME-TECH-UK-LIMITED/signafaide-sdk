@@ -4297,9 +4297,57 @@ pub fn receipts_section() -> Value {
         "valid: nothing disclosed (disclosed_hash and disclosed_salt null)",
         Some(x),
     ));
+    // The tool side's project and env: the receipt's, except where a case names another.
+    let mut sides: std::collections::HashMap<&str, (&str, &str)> = std::collections::HashMap::new();
+    // A free sandbox declares the same tool and agent names and discloses nothing (disclosed_hash
+    // null): the witness signs its receipt, which must still not pass at another project's tool.
+    let other_env = with(
+        no_disc_env.clone(),
+        json!({"project": "prj_01JDXZ8Z5X3V7N2M4K6H8G0F1E"}),
+    );
+    let r = rc::check_receipt(
+        &other_env,
+        &ak.key_id(),
+        &hj(&other_env),
+        &batch_hash,
+        &ah(ARGS_SALT, &args),
+        issued,
+        None,
+    )
+    .unwrap();
+    let mut x = pass_by(&r, &sk);
+    x["disclosed_salt"] = Value::Null;
+    let name =
+        "other_project: a receipt the witness signed for another project (same tool and agent, nothing disclosed)";
+    cases.push(base(name, Some(x)).with_expect(Some("other_project")));
+    let mut c = base(
+        "other_project: a live receipt at a tool side of the test env",
+        Some(good.clone()),
+    )
+    .with_expect(Some("other_project"));
+    c.0 = "other_project: a live receipt at a tool side of the test env";
+    cases.push(c);
+    sides.insert(
+        "other_project: a live receipt at a tool side of the test env",
+        (PROJECT, "test"),
+    );
+    let mut c = base(
+        "other_project: the tool side serves another project",
+        Some(good.clone()),
+    )
+    .with_expect(Some("other_project"));
+    c.0 = "other_project: the tool side serves another project";
+    cases.push(c);
+    sides.insert(
+        "other_project: the tool side serves another project",
+        ("prj_01JDXZ8Z5X3V7N2M4K6H8G0F1E", ENV),
+    );
     let mut out = Vec::new();
     for (name, pass, tool, arguments, agents, now, seen, revoked, expect) in cases {
+        let (project, env) = sides.get(name).copied().unwrap_or((PROJECT, ENV));
         let side = ToolSide {
+            project,
+            env,
             tool,
             arguments: &arguments,
             agents: agents.as_deref(),
@@ -4309,7 +4357,7 @@ pub fn receipts_section() -> Value {
         };
         let got = rc::verify_receipt(pass.as_ref(), &side, &|h| seen.iter().any(|s| s == h));
         assert_eq!(got, expect, "check receipt case {name}");
-        out.push(json!({"name": name, "receipt": pass, "tool": tool, "arguments": arguments, "agents": agents, "now": time::format(now),
+        out.push(json!({"name": name, "receipt": pass, "project": project, "env": env, "tool": tool, "arguments": arguments, "agents": agents, "now": time::format(now),
                         "seen": seen, "revoked": revoked, "expect": expect}));
     }
     v.insert(

@@ -26,6 +26,8 @@ def test_tool_side_receipt_check(case):
     keys, _ = load_service_key_set(V["check_receipts"]["keys"])
     got = R.verify_receipt(
         case["receipt"],
+        project=case["project"],
+        env=case["env"],
         tool=case["tool"],
         arguments=case["arguments"],
         agents=case["agents"],
@@ -56,6 +58,8 @@ def test_a_receipt_is_used_once(tmp_path):
     assert (
         R.verify_receipt(
             good["receipt"],
+            project=good["project"],
+            env=good["env"],
             tool="approve_payout",
             arguments=good["arguments"],
             keys=keys,
@@ -99,6 +103,57 @@ def test_requires_receipt_checks_a_given_receipt_even_in_test_mode(monkeypatch):
     with pytest.raises(R.ReceiptRefused) as e:
         approve_payout(10, signafaide_receipt={"check_receipt": {}})
     assert e.value.reason == "malformed"
+
+
+def _case(prefix):
+    return next(c for c in V["check_receipts"]["cases"] if c["name"].startswith(prefix))
+
+
+def test_a_receipt_from_another_project_is_refused_at_the_tool(monkeypatch):
+    # The attack of the 0.7.0 review: a sandbox with the same tool and agent names gets an allow
+    # receipt for its own call (nothing disclosed) and hands it to this project's tool.
+    monkeypatch.setenv("SIGNAFAIDE_TEST", "0")
+    keys, _ = load_service_key_set(V["check_receipts"]["keys"])
+    sandbox = _case("other_project: a receipt the witness signed for another project")
+    good = V["check_receipts"]["cases"][0]
+
+    @R.requires_receipt(tool="approve_payout", keys=keys, project=good["project"], env=good["env"])
+    def approve_payout(amount, currency, payee):
+        return "paid"
+
+    with pytest.raises(R.ReceiptRefused) as e:
+        approve_payout(**sandbox["arguments"], signafaide_receipt=sandbox["receipt"])
+    assert e.value.reason == "other_project" and "another project or env" in str(e.value)
+
+    # the same receipt at a tool side of the other env (a test receipt on live, or the reverse)
+    @R.requires_receipt(tool="approve_payout", keys=keys, project=good["project"], env="test")
+    def on_test(amount, currency, payee):
+        return "paid"
+
+    with pytest.raises(R.ReceiptRefused) as e:
+        on_test(**good["arguments"], signafaide_receipt=good["receipt"])
+    assert e.value.reason == "other_project"
+
+
+def test_a_tool_side_that_does_not_know_its_project_refuses_a_receipt(monkeypatch, tmp_path):
+    monkeypatch.setenv("SIGNAFAIDE_TEST", "0")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SIGNAFAIDE_API_KEY", raising=False)
+    monkeypatch.setattr(signafaide.runtime, "_default", None)
+    keys, _ = load_service_key_set(V["check_receipts"]["keys"])
+    good = V["check_receipts"]["cases"][0]
+
+    @R.requires_receipt(tool="approve_payout", keys=keys)
+    def approve_payout(amount, currency, payee):
+        return "paid"
+
+    with pytest.raises(R.ReceiptRefused) as e:
+        approve_payout(**good["arguments"], signafaide_receipt=good["receipt"])
+    assert e.value.reason == "other_project" and "does not know its own project" in str(e.value)
+    # no receipt at all is still "missing"
+    with pytest.raises(R.ReceiptRefused) as e:
+        approve_payout(**good["arguments"])
+    assert e.value.reason == "missing"
 
 
 def test_mcp_meta_key():
@@ -227,6 +282,42 @@ def test_an_allowed_strict_call_hands_the_tool_its_receipt(online, project, serv
     assert e.value.reason == "missing"
 
 
+def test_a_witness_before_1_3_refuses_args_hash_and_strict_calls_still_run(online, project, service, caplog):  # noqa: F811
+    from signafaide import http as H
+
+    service.publish_rules(online.api_key, [])
+    service.pre_1_3 = True
+    write_checks(project, tools={"approve_payout": {"strict": True}})
+    online.checks.pull_rules()
+    H._PRE_1_3.clear()
+    try:
+
+        @signafaide.record
+        def approve_payout(amount, payee):
+            return f"paid {amount}"
+
+        with caplog.at_level("WARNING", logger="signafaide"):
+            assert approve_payout(10, "acct_1") == "paid 10"
+            assert approve_payout(11, "acct_1") == "paid 11"
+        # refused once; the records went again without it, and the next call sent none
+        assert service.refused_args_hash == 1
+        assert lines_of(online)[-2]["receipt"]["ruling"]["ruling"] == "allow"
+        assert sum("predates spec 1.3" in r.getMessage() for r in caplog.records) == 1
+
+        # a tool that requires a receipt refuses such a call (it has none)
+        @signafaide.record(name="approve_payout")
+        @R.requires_receipt(tool="approve_payout")
+        def guarded(amount, payee):
+            return "paid"
+
+        with pytest.raises(R.ReceiptRefused) as e:
+            guarded(12, "acct_1")
+        assert e.value.reason == "missing"
+    finally:
+        H._PRE_1_3.clear()
+        service.pre_1_3 = False
+
+
 def test_a_held_call_runs_once_a_person_approves_it(online, project, service):  # noqa: F811 (the fixture from test_checks)
     service.publish_rules(
         online.api_key,
@@ -282,6 +373,37 @@ def test_a_rejected_held_call_does_not_run(online, project, service):  # noqa: F
     service.decide(_held_wait(service), "reject")
     t.join(30)
     assert out["e"].code == "blocked" and out["e"].check == "approval" and not ran
+
+
+def test_a_stop_switched_on_while_held_wins_over_the_approval(online, project, service):  # noqa: F811
+    hold = [{"id": "all", "about": "", "action": "hold", "tools": ["pay"], "agents": None, "when": []}]
+    service.publish_rules(online.api_key, hold)
+    write_checks(project, tools={"pay": {"strict": True}})
+    online.checks.pull_rules()
+    ran = []
+
+    @signafaide.record
+    def pay():
+        ran.append(1)
+
+    out = {}
+
+    def call():
+        try:
+            pay()
+        except CheckError as e:
+            out["e"] = e
+
+    t = threading.Thread(target=call)
+    t.start()
+    h = _held_wait(service)
+    # the stop goes on while the call waits; a witness that still approves (one before this fix,
+    # or a race) hands out a receipt, which the client must not use
+    service.publish_rules(online.api_key, hold, stop={"project": True, "agents": []})
+    service.decide(h, "approve")
+    t.join(30)
+    assert out["e"].code == "blocked" and out["e"].check == "stop" and not ran
+    assert "approved it, but the emergency stop is on" in str(out["e"])
 
 
 def test_the_emergency_stop_blocks_on_the_client(online, project, service):  # noqa: F811 (the fixture from test_checks)

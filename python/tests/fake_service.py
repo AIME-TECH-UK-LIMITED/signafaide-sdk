@@ -79,6 +79,9 @@ class FakeService:
         self.served_version = None  # GET /v1/rules answers this version, when set (rulings use the newest)
         self.rules_fetches = []  # (version query, If-None-Match) of every GET /v1/rules
         self.no_ruling = False  # a witness that does not rule: receipts without a ruling
+        # A witness before spec 1.3: its record schema refuses args_hash, as 0.6.0 did.
+        self.pre_1_3 = False
+        self.refused_args_hash = 0
         self.ruling_error = None  # e.g. "rules_unavailable": the receipt says why there is no ruling
         self.disclosed = {}  # record_hash -> (disclosed, disclosed_salt) the witness received
         self.req_headers = {}
@@ -432,6 +435,16 @@ class FakeService:
     def submit(self, prj, records):
         if not records or len(records) > 1000:
             return err(400, "invalid_record", "Send 1 to 1000 records.")
+        if self.pre_1_3:
+            for i, r in enumerate(records):
+                if "args_hash" in r:
+                    self.refused_args_hash += 1
+                    return err(
+                        400,
+                        "invalid_record",
+                        f"records[{i}]: unknown field `args_hash`, expected one of `envelope`, `key_id`, `sig`, `content`, "
+                        "`salt`, `disclosed`, `disclosed_salt`; fix the record to match spec §2.3",
+                    )
         tips = {a: (h["head"]["seq"], h["head"]["record_hash"]) for a, h in prj["heads"].items()}
         new = []
         for r in records:
@@ -583,7 +596,7 @@ class FakeService:
                         rc["ruling"], rc["ruling_sig"] = g, self.key.sign("ruling", hash_json(g))
                         # Spec 1.3: a check receipt for an allowed call that sent args_hash (on the
                         # POST answer only, §12.1); a held call waits for ``decide`` (§12.2).
-                        if g["ruling"] == "allow" and isinstance(r.get("args_hash"), str):
+                        if g["ruling"] == "allow" and g.get("basis") != "hold" and isinstance(r.get("args_hash"), str):
                             self.check_receipts[hashes[i]] = self._check_receipt(r, rc, g["server_time"], None)
                         if g["basis"] == "hold" and g["mode"] == "enforce" and isinstance(r.get("args_hash"), str):
                             self.held[hashes[i]] = {"r": r, "rc": rc, "status": "pending"}

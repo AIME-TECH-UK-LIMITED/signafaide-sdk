@@ -1021,6 +1021,27 @@ pub fn tampered_packs() -> Vec<(&'static str, &'static str, Value, Inputs)> {
         ("batch_sig", "a ruling was changed to block after the witness signed it", checks_vectors::checks_pack(PackTamper::RulingChanged), none()),
         ("batch_sig", "spec 1.3: a person's approval of a held call was changed to a rejection after the witness signed it", checks_vectors::checks_pack(PackTamper::HeldApprovalChanged), none()),
         ("head_sig", "spec 1.3: an emergency stop record was dropped from the pack after the export was signed", checks_vectors::checks_pack(PackTamper::HeldStopDropped), none()),
+        ("head_sig", "spec 1.3: a person's approval was taken out of the pack after the export was signed (the export statement binds approvals)", {
+            let mut p = checks_vectors::checks_pack(PackTamper::Held);
+            let rc = p["records"].as_array_mut().unwrap().iter_mut().map(|r| &mut r["receipt"]).find(|r| r.get("approval").is_some()).unwrap();
+            let o = rc.as_object_mut().unwrap();
+            o.remove("approval");
+            o.remove("approval_sig");
+            p
+        }, none()),
+        ("batch_sig", "spec 1.3: a receipt has approval null and approval_sig null (an approval is absent or valid)", {
+            let mut p = checks_vectors::checks_pack(PackTamper::Held);
+            let rc = p["records"].as_array_mut().unwrap().iter_mut().map(|r| &mut r["receipt"]).find(|r| r.get("approval").is_some()).unwrap();
+            rc["approval"] = Value::Null;
+            rc["approval_sig"] = Value::Null;
+            p
+        }, none()),
+        ("batch_sig", "spec 1.3: a receipt has approval null beside its approval_sig", {
+            let mut p = checks_vectors::checks_pack(PackTamper::Held);
+            let rc = p["records"].as_array_mut().unwrap().iter_mut().map(|r| &mut r["receipt"]).find(|r| r.get("approval").is_some()).unwrap();
+            rc["approval"] = Value::Null;
+            p
+        }, none()),
         ("batch_sig", "spec 1.3: an identity statement's email was changed after the witness signed it", checks_vectors::checks_pack(PackTamper::HeldIdentityBadSig), none()),
         ("batch_sig", "spec 1.3: an identity statement names a person no approval or stop record of the pack names", checks_vectors::checks_pack(PackTamper::HeldIdentityMismatch), none()),
         ("batch_sig", "a ruling was copied onto the receipt of the outcome, which did not ask for one", {
