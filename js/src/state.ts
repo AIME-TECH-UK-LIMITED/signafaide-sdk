@@ -1141,7 +1141,11 @@ export class State {
       const out = suffix.map(([, rec]) => {
         const r = receipts.get(recordHash(rec));
         if (r) {
-          rec.receipt = r;
+          // Spec 1.3 (§12.1): the check receipt and the arguments hash served the call; they are
+          // never kept in the chain, so a pack made from it holds neither.
+          const { check_receipt: _c, check_receipt_sig: _s, ...kept } = r as Receipt & Record<string, unknown>;
+          rec.receipt = kept as Receipt;
+          delete rec.args_hash;
           filled++;
         }
         return canonicalize(rec) + "\n";

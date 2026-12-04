@@ -343,6 +343,9 @@ describe.skipIf(!v)("spec/vectors.json", () => {
       expect(JSON.parse(JSON.stringify(r.toJSON())).rules, c.name).toEqual(c.expect.rules);
       expect(r.rulesLines(), c.name).toEqual(c.expect.rules_lines);
       for (const line of c.expect.rules_lines) expect(String(r).split("\n"), c.name).toContain(`rules: ${line}`);
+      // Spec 1.3: what people decided (approvals of held calls, emergency stops).
+      expect(r.people, c.name).toEqual(c.expect.people_lines ?? []);
+      for (const line of r.people) expect(String(r).split("\n"), c.name).toContain(`people: ${line}`);
     }
     expect(v.variants.filter((c: any) => c.expect.rules_lines.length).length).toBeGreaterThanOrEqual(2);
     expect(
@@ -387,7 +390,7 @@ describe.skipIf(!v)("spec/vectors.json", () => {
   });
 
   it("tampered packs fail at the expected check", () => {
-    expect(v.tampered.length).toBe(82);
+    expect(v.tampered.length).toBe(84);
     for (const c of v.tampered) {
       const r = verifyPack(c.pack, ...inputs(c, { drand }));
       expect(r.firstFailed(), c.tamper).toBe(c.first_failed);

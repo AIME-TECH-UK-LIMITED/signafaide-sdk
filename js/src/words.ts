@@ -115,7 +115,9 @@ const PER: Record<string, string> = {
 
 /** A rule in words, without its state: `Block approve_payout when amount is above 1,000`. */
 export function ruleWords(r: Json): string {
-  const action = r.action === "block" ? "Block" : "Allow";
+  const action = r.action === "block" ? "Block" : r.action === "hold" ? "Hold" : "Allow";
+  // Spec 1.3 (§12.2): `Hold <tools><agents> for a person's approval<when><except>`.
+  const held = r.action === "hold" ? " for a person's approval" : "";
   const tools = r.tools === null ? "any tool" : either(r.tools);
   const agents =
     r.agents === null ? "" : r.agents.length === 1 ? ` for agent ${r.agents[0]}` : ` for agents ${either(r.agents)}`;
@@ -127,7 +129,7 @@ export function ruleWords(r: Json): string {
   const when = parts.length ? ` when ${parts.join(" and ")}` : "";
   const xs: Json[] = r.exceptions ?? [];
   const except = xs.length ? `, except when ${xs.map(exceptionWords).join(" or ")}` : "";
-  return `${action} ${tools}${agents}${when}${except}`;
+  return `${action} ${tools}${agents}${held}${when}${except}`;
 }
 
 /** The default in words. */

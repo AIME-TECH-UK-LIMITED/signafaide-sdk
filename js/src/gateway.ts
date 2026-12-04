@@ -30,12 +30,13 @@ import * as os from "node:os";
 import type { Readable, Writable } from "node:stream";
 import { CheckError, SignafaideBlocked, callLink, outcomeChecks, refusedContent, type Plan } from "./checks-runtime.js";
 import { declaredName } from "./coverage.js";
-import { sha256Hex } from "./crypto.js";
+import { newSalt, sha256Hex } from "./crypto.js";
 import { SignafaideError } from "./http.js";
 import { toJsonable } from "./record.js";
 import { recordHash, type SignedRecord } from "./records.js";
 import { configure, recordingDisabled, type Recorder } from "./runtime.js";
 import { VERSION } from "./version.js";
+import { MCP_META_KEY, argsHash, refusalMessage, verifyReceipt } from "./receipts.js";
 import type { CallNote } from "./checks.js";
 import { noteLine } from "./notes.js";
 import {
@@ -506,7 +507,15 @@ class Gateway {
     let decision: SignedRecord;
     try {
       const content = { input: toJsonable(params.arguments) ?? null, meta } as Record<string, unknown>;
-      const extra = plan ? { checks: plan.checks, disclosed: plan.disclosed, disclosedSalt: plan.disclosedSalt } : {};
+      const extra: Record<string, unknown> = plan
+        ? { checks: plan.checks, disclosed: plan.disclosed, disclosedSalt: plan.disclosedSalt }
+        : {};
+      if (plan?.strict && plan.checks.result !== "block") {
+        // Spec 1.3 (§12.1): the salted hash of the arguments asks the witness for a check receipt.
+        plan.argsSalt = newSalt();
+        plan.argsHash = argsHash(plan.argsSalt, content.input);
+        extra.argsHash = plan.argsHash;
+      }
       decision = this.rec.write("decision", name, content, {
         agent: this.opts.agent,
         storeContent: this.opts.storeContent,
@@ -614,6 +623,19 @@ class Gateway {
         return { drop: true };
       }
       if (err) return refuse(err, ruling, call);
+      // Spec 1.3 (§12.1): the gateway hands the server the check receipt in `_meta`, and forwards
+      // the call only when it verifies for this tool and these arguments (test mode has no ruling).
+      if (!this.rec.test) {
+        const why = verifyReceipt(plan.receipt ?? null, {
+          tool: name,
+          arguments: toJsonable(msg.params?.arguments) ?? null,
+          keys: this.rec.checks.allServiceKeys(),
+          revoked: this.rec.checks.revokedKeys(),
+        });
+        if (why) return refuse(new CheckError(refusalMessage(name, why), "receipt_refused"), ruling, call);
+        const params = isObject(msg.params) ? msg.params : (msg.params = {});
+        params._meta = { ...(isObject(params._meta) ? params._meta : {}), [MCP_META_KEY]: plan.receipt };
+      }
       if (call) call.state = "forwarded";
       return FORWARD;
     });

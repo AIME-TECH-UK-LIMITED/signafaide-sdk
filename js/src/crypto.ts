@@ -27,6 +27,9 @@ export const DOMAINS = [
   "ruling",
   "rules",
   "fingerprints",
+  "check_receipt",
+  "approval",
+  "stop",
 ] as const;
 export type Domain = (typeof DOMAINS)[number];
 export const HEX64 = /^[0-9a-f]{64}$/;

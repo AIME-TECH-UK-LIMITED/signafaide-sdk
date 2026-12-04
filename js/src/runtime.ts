@@ -177,6 +177,8 @@ export interface RunItem {
   checks?: Record<string, unknown>;
   disclosed?: Record<string, unknown>;
   disclosedSalt?: string;
+  /** Spec 1.3 (§12.1): the salted hash of a strict call's arguments. */
+  argsHash?: string;
 }
 
 /** Spec 1.2: the classical-key line is said once per process (`classicalKeyLine`). */
@@ -597,6 +599,7 @@ export class Recorder {
       checks?: Record<string, unknown>;
       disclosed?: Record<string, unknown>;
       disclosedSalt?: string;
+      argsHash?: string;
     } = {},
   ): SignedRecord {
     return this.writeRun(
@@ -609,6 +612,7 @@ export class Recorder {
           checks: opts.checks,
           disclosed: opts.disclosed,
           disclosedSalt: opts.disclosedSalt,
+          argsHash: opts.argsHash,
         },
       ],
       opts,
@@ -639,13 +643,26 @@ export class Recorder {
         for (const e of Object.values(this.adoptInto(bucket, apiKey))) this.report(`signafaide: ${e.message}`);
       const [project, env] = bucket.split("/") as [string, "test" | "live"];
       // Before the project is known, an envelope cannot name it: keep a draft, signed when it is (§8).
-      const builds = items.map(({ kind, name, content, ref, checks, disclosed, disclosedSalt }) =>
+      const builds = items.map(({ kind, name, content, ref, checks, disclosed, disclosedSalt, argsHash }) =>
         bucket.startsWith(PENDING + "/")
           ? (seq: number, prev: string | null, prevTime: string | null) => {
               const [time, c] = this.timed(content, prevTime, agent, scope);
               return makeDraft(
                 key,
-                { kind, agent, seq, prev, name, content: c, ref: ref ?? null, time, checks, disclosed, disclosedSalt },
+                {
+                  kind,
+                  agent,
+                  seq,
+                  prev,
+                  name,
+                  content: c,
+                  ref: ref ?? null,
+                  time,
+                  checks,
+                  disclosed,
+                  disclosedSalt,
+                  argsHash,
+                },
                 sc,
               );
             }
@@ -665,6 +682,7 @@ export class Recorder {
                 checks,
                 disclosed,
                 disclosedSalt,
+                argsHash,
               });
             },
       );

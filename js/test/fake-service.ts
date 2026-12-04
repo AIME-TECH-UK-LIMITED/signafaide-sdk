@@ -375,6 +375,11 @@ export class FakeService {
         );
       return err(404, "not_found", "This agent has no records.");
     }
+    if (method === "GET" && path.startsWith("/v1/approvals/")) {
+      const h = this.held.get(path.slice("/v1/approvals/".length));
+      if (!h) return [404, { error: { code: "not_found", message: "not a held call" } }];
+      return [200, h.answer ?? { status: "pending", until: new Date(Date.now() + 900_000).toISOString(), interval: 1 }];
+    }
     if (method === "GET" && path.startsWith("/v1/records/")) {
       const got = prj.records.get(path.slice("/v1/records/".length));
       return got
@@ -616,13 +621,29 @@ export class FakeService {
             const g = this.rule(prj, r, rc);
             rc.ruling = g;
             rc.ruling_sig = this.key.sign("ruling", hashJson(g));
+            // Spec 1.3 (§12.1): a check receipt for an allowed call that sent args_hash; a held
+            // call (§12.2) waits for `decide`.
+            if (g.ruling === "allow" && typeof r.args_hash === "string")
+              this.checkReceipts.set(hashes[i], this.checkReceipt(r, rc, r.args_hash, g.server_time, null));
+            if (g.basis === "hold" && g.mode === "enforce" && typeof r.args_hash === "string")
+              this.held.set(hashes[i], { r, rc, status: "pending" });
           }
         }
         prj.records.set(hashes[i], [r, rc]);
         prj.used++;
       });
     }
-    return [200, { receipts: records.map((r) => prj.records.get(recordHash(r))[1]), heads }];
+    // The check receipt is on the answer to POST /v1/records only, never on a stored receipt (§12.1).
+    return [
+      200,
+      {
+        receipts: records.map((r) => {
+          const h = recordHash(r);
+          return { ...prj.records.get(h)[1], ...(this.checkReceipts.get(h) ?? {}) };
+        }),
+        heads,
+      },
+    ];
   }
 
   // --- tool-call checks -----------------------------------------------------------------
@@ -641,6 +662,8 @@ export class FakeService {
       set?: string;
       fingerprintExceptions?: any[];
       protect?: any;
+      stop?: any;
+      reviewed?: any;
     } = {},
   ): any {
     const prj = this.projects.get(apiKey);
@@ -663,6 +686,8 @@ export class FakeService {
       rules,
       ...(o.fingerprintExceptions ? { fingerprint_exceptions: o.fingerprintExceptions } : {}),
       ...(o.protect ? { protect: o.protect } : {}),
+      ...(o.stop ? { stop: o.stop } : {}),
+      ...(o.reviewed ? { reviewed: o.reviewed } : {}),
     };
     const item = { rules: doc, sig: this.key.sign("rules", hashJson(doc)), service_key_id: this.key.keyId };
     items.push(item);
@@ -740,6 +765,59 @@ export class FakeService {
     return { list: doc, sig: this.key.sign("fingerprints", hashJson(doc)), service_key_id: this.key.keyId };
   }
 
+  /** Spec 1.3 (§12.2): held calls by record hash, and what a person decided. */
+  held = new Map<string, any>();
+  /** Spec 1.3 (§12.1): the check receipt of each allowed call that sent args_hash. */
+  checkReceipts = new Map<string, any>();
+
+  /** Spec 1.3 (§12.1): `{check_receipt, check_receipt_sig}` for a call, issued at `issued`. */
+  private checkReceipt(r: any, rc: any, argsHash: string, issued: string, approval: string | null): any {
+    const cr = {
+      v: 1,
+      record_hash: rc.record_hash,
+      batch_hash: rc.batch_hash,
+      project: r.envelope.project,
+      env: r.envelope.env,
+      agent: r.envelope.agent,
+      key_id: r.key_id,
+      tool: r.envelope.name,
+      args_hash: argsHash,
+      disclosed: r.envelope.checks.disclosed,
+      disclosed_hash: r.envelope.checks.disclosed_hash,
+      issued,
+      expires: new Date(Date.parse(issued) + 300_000).toISOString(),
+      approval,
+    };
+    return { check_receipt: cr, check_receipt_sig: this.key.sign("check_receipt", hashJson(cr)) };
+  }
+
+  /** Spec 1.3 (§12.2): a person decides a held call (tests). */
+  decide(recordHash: string, decision: "approve" | "reject", role = "admin", person = "usr_7"): void {
+    const h = this.held.get(recordHash);
+    if (!h) throw new Error("no such held call");
+    const a = {
+      v: 1,
+      record_hash: recordHash,
+      batch_hash: h.rc.batch_hash,
+      project: h.r.envelope.project,
+      env: h.r.envelope.env,
+      agent: h.r.envelope.agent,
+      tool: h.r.envelope.name,
+      args_hash: h.r.args_hash,
+      decision,
+      by: { person, role },
+      time: new Date().toISOString(),
+    };
+    h.status = decision === "approve" ? "approved" : "rejected";
+    h.answer = {
+      status: h.status,
+      approval: a,
+      approval_sig: this.key.sign("approval", hashJson(a)),
+      service_key_id: this.key.keyId,
+      ...(decision === "approve" ? this.checkReceipt(h.r, h.rc, h.r.args_hash, a.time, hashJson(a)) : {}),
+    };
+  }
+
   /** The witness's ruling (§3.5), as the real one decides it (no rate limits here). */
   private rule(prj: any, r: any, rc: any): any {
     const env = r.envelope;
@@ -773,7 +851,8 @@ export class FakeService {
       rules = { set: doc.set, version: doc.version, hash: hashJson(doc) };
       const client = ch.rules.find((x: any) => x.set === doc.set);
       missing = C.neededFields(doc, env.agent, env.name).filter((p) => !ch.disclosed.includes(p));
-      if (client && client.version > doc.version) res = { result: "block", basis: "rules_version", matched: [] };
+      if (C.stopCodes(doc, env.agent).length) res = { result: "block", basis: "stop", matched: [] };
+      else if (client && client.version > doc.version) res = { result: "block", basis: "rules_version", matched: [] };
       else if (missing.length) res = { result: "block", basis: "fields_missing", matched: [] };
       else if (hit) res = { result: "block", basis: "fingerprint", matched: [] };
       else
@@ -791,7 +870,9 @@ export class FakeService {
       record_hash: rc.record_hash,
       batch_hash: rc.batch_hash,
       server_time: rc.batch.server_time,
-      ruling: mode === "enforce" ? res.result : "allow",
+      // A hold is ruled block (§12.2); a stop blocks in watch mode too (§12.3).
+      ruling:
+        res.basis === "stop" ? "block" : mode === "enforce" ? (res.result === "hold" ? "block" : res.result) : "allow",
       mode,
       basis: res.basis,
       matched: res.matched,
@@ -800,9 +881,9 @@ export class FakeService {
       fingerprints: this.listUpdates.length,
       reason: `${res.result === "allow" ? "Allowed" : "Blocked"} (${res.basis}).`,
     };
-    if (mode === "watch") g.enforce_ruling = res.result;
+    if (mode === "watch") g.enforce_ruling = res.result === "hold" ? "block" : res.result;
     // Spec 1.1: what else the evaluation found, each only when not empty.
-    if (["error", "rule", "default"].includes(res.basis))
+    if (["error", "rule", "hold", "default"].includes(res.basis))
       for (const k of ["would_block", "not_calibrated", "excepted"])
         if ((res as any)[k]?.length) g[k] = (res as any)[k];
     return g;

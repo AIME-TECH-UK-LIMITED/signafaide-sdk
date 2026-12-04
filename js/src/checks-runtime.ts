@@ -21,6 +21,8 @@ import PINNED from "../service-keys.json";
 import type { Recorder } from "./runtime.js";
 import { development } from "./notes.js";
 import { failWord, modeWord, ruleWords } from "./words.js";
+import { verdictWords, type MatchedRule } from "./tool-rules.js";
+import type { CheckReceiptPass } from "./receipt-context.js";
 
 type Json = Record<string, any>;
 
@@ -393,7 +395,23 @@ export interface Plan {
   /** The stale rules or list's grace period is over (§8): the call is refused (`rules_unavailable`)
    * after its decision is written, as a strict call without a ruling. */
   staleBlocked?: string | null;
+  /** Spec 1.3 (§12.1): the salt and hash of a strict call's arguments, set when its decision is
+   * written; the salt never leaves the machine but to the tool, with the receipt. */
+  argsSalt?: string;
+  argsHash?: string;
+  /** The receipt handed to the tool, once the witness allowed the call or a person approved it. */
+  receipt?: Receipt13 | null;
+  /** How long a held call waits for a person (§12.2): the code's option, else the checks file's
+   * `hold_timeout_ms`, else `HOLD_MS`. */
+  holdTimeoutMs?: number;
 }
+
+/** Spec 1.3 (§12.1): what the tool is handed with the arguments. */
+export type Receipt13 = CheckReceiptPass;
+
+/** Spec 1.3 (§12.2): how long a held call waits for a person at most, and how often it asks. */
+export const HOLD_MS = 900_000;
+export const HOLD_POLL_MS = 2_000;
 
 export interface PlanOptions {
   /** Strict by code: a wrapper's strict mode, the gateway's `--strict` or `--strict-tools`. */
@@ -895,7 +913,7 @@ export class ChecksState {
     lookAlike: boolean,
   ): Json | null {
     if (rs && rs.approved !== null) return rs.approved[declared] ?? null;
-    if (!lookAlike) return this.localApproval(agent, serverIdentity(tool), declared, fps);
+    if (!lookAlike) return this.localApproval(agent, serverIdentity(tool), declared, fps, tool.description);
     const have = this.approvals(agent)[approvalKey(serverIdentity(tool), declared)];
     return isApproval(have) ? have : { description: fps.description, schema: fps.schema };
   }
@@ -916,7 +934,7 @@ export class ChecksState {
   /** A tool's local approval (§8): its fingerprints the first time the client sees it, kept per
    * agent, server and tool name. An approval written before servers were part of the key (the
    * bare tool name) belongs to the first server that asks for that name. */
-  localApproval(agent: string, server: string, name: string, fps: C.ToolFingerprints): Json {
+  localApproval(agent: string, server: string, name: string, fps: C.ToolFingerprints, text?: string | null): Json {
     const key = approvalKey(server, name);
     const have = this.approvals(agent)[key];
     if (isApproval(have)) return have;
@@ -930,6 +948,9 @@ export class ChecksState {
           delete doc[name];
         } else {
           doc[key] = { description: fps.description, schema: fps.schema, at: now() };
+          // Spec 1.3 (§12.4): the approved description's text, kept on this machine only, so a
+          // sentence added later is read on its own (the `added` tool rule).
+          if (typeof text === "string" && text.length <= 1 << 20) doc[key].text = text;
         }
         writeAtomic(p, pretty(doc));
       }
@@ -1846,9 +1867,12 @@ export class ChecksState {
       );
     }
     const like = this.lookAlikeOf(on, agent, tool, decl);
+    let approvedText: string | null = null;
     if (on.changed_tool) {
       const approved = this.approvalFor(rs, agent, tool, decl, fps, like.lookAlike);
       results.push(C.entry("changed_tool", C.changedToolFindings(fps, approved), mode));
+      if (approved && approved.description !== fps.description && typeof approved.text === "string")
+        approvedText = approved.text;
     }
     if (on.fingerprint && held)
       results.push(C.entry("fingerprint", C.fingerprintFindingsIn(fps, this.listed(held), this.excepted(rs)), mode));
@@ -1865,14 +1889,28 @@ export class ChecksState {
       results.push(C.clientRuleEntry(f.rules, mode, "local", agent, decl, args));
       rulesUsed.push({ set: "local", version: null, hash: hashOf(f.rules) });
     }
+    // Spec 1.3 (§12.3): the emergency stop blocks every strict call of a stopped agent here, before
+    // the witness is asked, so it holds also when the witness cannot be reached.
+    const stopped = strict && rs ? C.stopCodes(rs, agent) : [];
+    if (stopped.length) results.push({ check: "stop", result: "block", mode: "enforce", found: stopped });
+    const toolRulesHit: MatchedRule[] = [];
     // hidden_instruction: what the agent is shown of the tool blocks; without a finding there, the
     // arguments are read too, a note only (a possible hidden instruction, handed to the caller).
     let notes: C.CallNote[] = [];
     if (on.hidden_instruction) {
       const shown = shownDefinition(tool);
+      const rv = rs && isObj(rs.reviewed) ? rs.reviewed[decl] : null;
+      const reviewed = isObj(rv) && rv.description === fps.description && rv.schema === fps.schema;
       const def =
         shown !== null
-          ? C.definitionFindings(shown, { self: tool.name, others: tool.others ?? [], approved: like.approved })
+          ? C.definitionFindings(shown, {
+              self: tool.name,
+              others: tool.others ?? [],
+              approved: like.approved,
+              approvedText,
+              reviewed,
+              matched: toolRulesHit,
+            })
           : null;
       const argF = C.argumentFindings(args);
       const f = C.decisionInstructionFindings(def, argF);
@@ -1936,9 +1974,10 @@ export class ChecksState {
       notes,
       protectedBy,
       staleBlocked,
+      holdTimeoutMs: f.hold_timeout_ms ?? HOLD_MS,
     };
     if (result === "block")
-      plan.blocked = this.blockError(decl, results.find((e) => e.result === "block")!, rs, f.rules);
+      plan.blocked = this.blockError(decl, results.find((e) => e.result === "block")!, rs, f.rules, toolRulesHit);
     else if (strict && rs && rs.mode === "enforce" && heldEntry?.enforce_result === "block")
       plan.heldBlock = this.heldBlockError(decl, heldEntry, rs);
     return plan;
@@ -1968,10 +2007,25 @@ export class ChecksState {
 
   /** The words of a block on this machine (spec 1.1): what did not run, the rule in words, and
    * how to allow the call, in one sentence. */
-  private blockError(tool: string, e: Json, rs: Json | null, local: Json | null): SignafaideBlocked {
+  private blockError(
+    tool: string,
+    e: Json,
+    rs: Json | null,
+    local: Json | null,
+    matched: MatchedRule[] = [],
+  ): SignafaideBlocked {
     const c: string = e.check;
     const v = rs ? rs.version : null;
     const file = path.basename(this.path() ?? CHECKS_FILE);
+    if (c === "stop") {
+      const whom = e.found.includes("agent") ? "this agent" : "this project";
+      return new SignafaideBlocked(
+        `${tool} did not run: the emergency stop is on for ${whom} (rule set version ${v}). An admin lifts it in the console.`,
+        "blocked",
+        { check: "stop", rulesVersion: v, tool, ruledBy: "client" },
+      );
+    }
+    const rulesWords = matched.length ? ` The tool rules say it ${verdictWords(matched)}.` : "";
     if (c === "rule") {
       const rid: string | null = e.matched.length ? e.matched[0] : null;
       const isLocal = e.set === "local";
@@ -1999,7 +2053,7 @@ export class ChecksState {
       address: `it goes to an address that is not public (${e.found.join(", ")}). If that address is meant, add the host to addresses in ${file}, or to the rule set's allowlist in the console.`,
       changed_tool: `the tool changed since it was approved (${e.found.join(", ")}). To allow it, re-approve the tool: \`npx signafaide checks approve ${tool}\`, or in the console when the rule set approves tools.`,
       fingerprint: `it is on the list of known bad tools (${e.found.join(", ")}). Remove or replace the tool.`,
-      hidden_instruction: `what the agent is shown of the tool ${shownWhy(e.found)}. Review the tool's description and schema; if it is meant, set the tool's \`mode\` to \`"watch"\` in ${file} (Calibrating: it is shown and noted, nothing is blocked).`,
+      hidden_instruction: `what the agent is shown of the tool ${shownWhy(e.found)}.${rulesWords} Review the tool's description and schema; if it is meant, approve the tool in the console (Approve on the flagged tool), or set the tool's \`mode\` to \`"watch"\` in ${file} (Calibrating: it is shown and noted, nothing is blocked).`,
     };
     return new SignafaideBlocked(`${tool} did not run: ${why[c]}`, "blocked", {
       check: c,
@@ -2027,7 +2081,11 @@ export class ChecksState {
    * the witness, also when the rules held here would block it: the witness rules with the newest
    * version. Returns the outcome's `ruling` (`allow`, `block`, `none`) and the error to throw when
    * the tool must not run. */
-  async ruling(d: SignedRecord, plan: Plan, tool: string): Promise<["allow" | "block" | "none", CheckError | null]> {
+  async ruling(
+    d: SignedRecord,
+    plan: Plan,
+    tool: string,
+  ): Promise<["allow" | "block" | "none" | "approved", CheckError | null]> {
     const rec = this.rec;
     if (rec.test) return ["none", null]; // test mode sends nothing: strict calls run without a ruling
     // The grace period of stale rules or a stale list is over (§8): refused, never asked or run.
@@ -2115,7 +2173,13 @@ export class ChecksState {
               this.wake();
             }
           }
-          if (g.ruling === "allow") return ["allow", null];
+          if (g.ruling === "allow") {
+            plan.receipt = this.receiptFor(receipt as Json, plan, receipt.record_hash);
+            return ["allow", null];
+          }
+          // The receipt names the record as the witness holds it (a draft is signed by now).
+          if (g.basis === "hold" && g.mode === "enforce")
+            return this.awaitApproval(receipt.record_hash, d.envelope.name, plan, tool);
           return ["block", this.rulingError(tool, g)];
         }
       }
@@ -2137,6 +2201,112 @@ export class ChecksState {
       { tool, ruledBy: "client" },
     );
     return ["none", closed ? err : null];
+  }
+
+  /** Spec 1.3 (§12.1): the check receipt the witness gave with an allowed call (on the receipt,
+   * or on an approval), as the tool is handed it; null when there is none or it does not verify
+   * (the tool side then refuses the call, if it requires a receipt). */
+  private receiptFor(answer: Json, plan: Plan, h: string): Receipt13 | null {
+    const cr = answer.check_receipt;
+    const sig = answer.check_receipt_sig;
+    const kid = answer.service_key_id;
+    if (!isObj(cr) || !plan.argsSalt) return null;
+    if (cr.record_hash !== h || cr.args_hash !== plan.argsHash) return null;
+    const bad = C.keyProblem(
+      this.allServiceKeys(),
+      this.revokedKeys(),
+      kid,
+      cr.issued,
+      "check_receipt",
+      hashJson(cr),
+      sig,
+    );
+    if (bad) return null;
+    return {
+      check_receipt: cr,
+      check_receipt_sig: sig,
+      service_key_id: kid,
+      args_salt: plan.argsSalt,
+      disclosed_salt: cr.disclosed_hash !== null ? (plan.disclosedSalt ?? null) : null,
+    };
+  }
+
+  /** Spec 1.3 (§12.2): a held call waits for a person's signed approval in the console, up to its
+   * hold timeout. Approved: it runs, handed the check receipt (outcome ruling `approved`).
+   * Rejected: `blocked`. No decision in time: `hold_expired`. */
+  private async awaitApproval(
+    h: string,
+    name: string,
+    plan: Plan,
+    tool: string,
+  ): Promise<["approved" | "block", CheckError | null]> {
+    const limit = Math.min(plan.holdTimeoutMs ?? HOLD_MS, HOLD_MS);
+    const deadline = Date.now() + limit;
+    let interval = HOLD_POLL_MS;
+    process.stderr.write(
+      `signafaide: ${tool} is held for a person's approval in the console (record ${h.slice(0, 16)})\n`,
+    );
+    while (Date.now() < deadline) {
+      let ans: Json | null = null;
+      try {
+        ans = (await this.rec.client(10_000).request("GET", `/v1/approvals/${h}`)) as Json;
+      } catch (e) {
+        const se = e instanceof SignafaideError ? e : null;
+        if (se && !se.retryable && se.code !== "network") break;
+      }
+      if (isObj(ans)) {
+        if (ans.status === "expired") break;
+        if ((ans.status === "approved" || ans.status === "rejected") && !this.approvalProblem(ans, h, name, plan)) {
+          const a = ans.approval;
+          const who = `${a.by.person} (${a.by.role})`;
+          if (ans.status === "rejected")
+            return [
+              "block",
+              new SignafaideBlocked(
+                `${tool} did not run: a person rejected it in the console (${who} at ${a.time}).`,
+                "blocked",
+                {
+                  check: "approval",
+                  tool,
+                  ruledBy: "witness",
+                },
+              ),
+            ];
+          plan.receipt = this.receiptFor(ans, plan, h);
+          if (plan.receipt) return ["approved", null];
+        }
+        if (typeof ans.interval === "number" && ans.interval >= 1 && ans.interval <= 60) interval = ans.interval * 1000;
+      }
+      await new Promise((r) => setTimeout(r, Math.max(0, Math.min(interval, deadline - Date.now()))));
+    }
+    return [
+      "block",
+      new CheckError(
+        `${tool} did not run: it was held for a person's approval and nobody approved it within ${Math.floor(limit / 1000)} s. Ask an admin or developer to approve it in the console, then call it again.`,
+        "hold_expired",
+      ),
+    ];
+  }
+
+  /** Why an approval answer cannot be taken (§12.2), or null when it can. */
+  private approvalProblem(ans: Json, h: string, name: string, plan: Plan): string | null {
+    const a = ans.approval;
+    if (!isObj(a) || typeof ans.approval_sig !== "string") return "no approval";
+    if (a.record_hash !== h || a.tool !== name) return "the approval names another call";
+    if (a.args_hash !== plan.argsHash) return "the approval is for other arguments";
+    if (
+      C.keyProblem(
+        this.allServiceKeys(),
+        this.revokedKeys(),
+        ans.service_key_id,
+        a.time,
+        "approval",
+        hashJson(a),
+        ans.approval_sig,
+      )
+    )
+      return "the approval's signature does not verify";
+    return null;
   }
 
   /** Fetch the rule set now (in the background fetcher), and wait for that fetch. */
@@ -2632,6 +2802,10 @@ export function shownWhy(found: string[]): string {
   if (found.includes("encoded_content")) parts.push("holds content it cannot read (encoded_content)");
   if (found.includes("tool_shadowing")) parts.push("instructs about other tools (tool_shadowing)");
   if (found.includes("look_alike_name")) parts.push("has a name that passes for another tool's (look_alike_name)");
+  const ruled = found.filter((x) =>
+    ["long_description", "hidden_text", "embedded_address", "mixed_scripts", "changed_instruction"].includes(x),
+  );
+  if (ruled.length) parts.push(`matches the tool rules (${codes(ruled)})`);
   return parts.join(" and ") || `holds hidden instructions (${codes(found)})`;
 }
 

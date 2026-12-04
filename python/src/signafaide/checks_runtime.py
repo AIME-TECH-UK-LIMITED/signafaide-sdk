@@ -21,7 +21,7 @@ from .crypto import hash_json, new_salt
 from .http import DEFAULT_URL, SignafaideError
 from .jcs import canonicalize, dumps
 from .state import atomic_write
-from .records import now, parse_time, record_hash
+from .records import now, parse_time
 from .notes import development
 from .verifier import _epoch_ms, _fmt as _fmt_ms, load_service_key_set
 from ._version import __version__
@@ -2046,10 +2046,11 @@ class ChecksState:
                             self._force_rules = True
                             self.wake()
                     if g["ruling"] == "allow":
-                        plan.receipt = self._receipt_for(receipt, plan, d)
+                        plan.receipt = self._receipt_for(receipt, plan, receipt["record_hash"])
                         return "allow", None
+                    # The receipt names the record as the witness holds it (a draft is signed by now).
                     if g.get("basis") == "hold" and g.get("mode") == "enforce":
-                        return self._await_approval(d, plan, tool, g)
+                        return self._await_approval(receipt["record_hash"], d["envelope"]["name"], plan, tool)
                     return "block", self._ruling_error(tool, g)
         # No ruling: the client decides alone. The rules it holds still block what they block; else
         # the tool's If unreachable setting (Stop by default) decides.
@@ -2084,14 +2085,14 @@ class ChecksState:
             return plan.fail != "open"
         return True
 
-    def _receipt_for(self, answer: dict, plan: Plan, d: dict) -> Optional[dict]:
+    def _receipt_for(self, answer: dict, plan: Plan, h: str) -> Optional[dict]:
         """Spec 1.3 (§12.1): the check receipt the witness gave with an allowed call (on the
         receipt, or on an approval), as the tool is handed it; None when there is none or it does
         not verify (the tool side then refuses the call, if it requires a receipt)."""
         cr, sig, kid = answer.get("check_receipt"), answer.get("check_receipt_sig"), answer.get("service_key_id")
         if not isinstance(cr, dict) or plan.args_salt is None:
             return None
-        if cr.get("record_hash") != record_hash(d) or cr.get("args_hash") != plan.args_hash:
+        if cr.get("record_hash") != h or cr.get("args_hash") != plan.args_hash:
             return None
         h = hash_json(cr)
         if C.key_problem(self.all_service_keys(), self.revoked_keys(), kid, cr.get("issued"), "check_receipt", h, sig):
@@ -2104,11 +2105,10 @@ class ChecksState:
             "disclosed_salt": plan.disclosed_salt if cr.get("disclosed_hash") is not None else None,
         }
 
-    def _await_approval(self, d: dict, plan: Plan, tool: str, g: dict) -> Tuple[str, Optional[CheckError]]:
+    def _await_approval(self, h: str, name: str, plan: Plan, tool: str) -> Tuple[str, Optional[CheckError]]:
         """Spec 1.3 (§12.2): a held call waits for a person's signed approval in the console, up to
         its hold timeout. Approved: it runs, handed the check receipt (outcome ruling ``approved``).
         Rejected: ``blocked``. No decision in time: ``hold_expired``."""
-        h = record_hash(d)
         deadline = time.monotonic() + min(plan.hold_timeout_ms, HOLD_MS) / 1000
         interval = HOLD_POLL_S
         log.warning("signafaide: %s is held for a person's approval in the console (record %s)", tool, h[:16])
@@ -2123,7 +2123,7 @@ class ChecksState:
                 st = ans.get("status")
                 if st == "expired":
                     break
-                if st in ("approved", "rejected") and self._approval_problem(ans, d, plan, tool) is None:
+                if st in ("approved", "rejected") and self._approval_problem(ans, h, name, plan) is None:
                     a = ans["approval"]
                     who = f"{a['by']['person']} ({a['by']['role']})"
                     if st == "rejected":
@@ -2134,7 +2134,7 @@ class ChecksState:
                             tool=tool,
                             ruled_by="witness",
                         )
-                    plan.receipt = self._receipt_for(ans, plan, d)
+                    plan.receipt = self._receipt_for(ans, plan, h)
                     if plan.receipt is not None:
                         return "approved", None
                 if isinstance(ans.get("interval"), (int, float)) and 1 <= ans["interval"] <= 60:
@@ -2146,13 +2146,13 @@ class ChecksState:
             "hold_expired",
         )
 
-    def _approval_problem(self, ans: dict, d: dict, plan: Plan, tool: str) -> Optional[str]:
+    def _approval_problem(self, ans: dict, h: str, name: str, plan: Plan) -> Optional[str]:
         """Why an approval answer cannot be taken (§12.2): its form, its signature at its time,
         and that it names this record, tool and arguments; None when it can."""
         a, sig, kid = ans.get("approval"), ans.get("approval_sig"), ans.get("service_key_id")
         if not isinstance(a, dict) or not isinstance(sig, str):
             return "no approval"
-        if a.get("record_hash") != record_hash(d) or a.get("tool") != d["envelope"]["name"]:
+        if a.get("record_hash") != h or a.get("tool") != name:
             return "the approval names another call"
         if a.get("args_hash") != plan.args_hash:
             return "the approval is for other arguments"

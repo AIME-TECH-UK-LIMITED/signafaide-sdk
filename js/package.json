@@ -45,12 +45,14 @@
       }
     },
     "./service-keys.json": "./service-keys.json",
+    "./tool-rules.json": "./tool-rules.json",
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "README.md",
-    "service-keys.json"
+    "service-keys.json",
+    "tool-rules.json"
   ],
   "sideEffects": false,
   "scripts": {

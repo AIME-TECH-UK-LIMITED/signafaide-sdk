@@ -77,6 +77,20 @@ export {
 } from "./runtime.js";
 export { State, StateError, TOOL_SOURCE_MAX_AGE_MS, TOOL_SOURCE_REFRESH_MS } from "./state.js";
 export { CheckError, ChecksState, SignafaideBlocked, type ToolInfo } from "./checks-runtime.js";
+export {
+  MCP_META_KEY,
+  ReceiptRefused,
+  UsedReceipts,
+  argsHash,
+  checkReceipt,
+  receiptFromMcp,
+  receiptGuard,
+  requireReceipt,
+  verifyReceipt,
+  type CheckReceiptPass,
+  type RefusalReason,
+} from "./receipts.js";
+export { textRules, toolVerdict, type MatchedRule } from "./tool-rules.js";
 export { callKey, type Idempotency, type IdempotencyOption } from "./calls.js";
 export { conditionWords, defaultWords, ruleSetLines, ruleSetWords, ruleWords, type RuleSetWords } from "./words.js";
 export { Entry, Replay, loadServiceKeys, replay, type ReplayOptions } from "./replay.js";
