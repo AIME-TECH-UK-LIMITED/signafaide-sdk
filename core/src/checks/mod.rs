@@ -10,6 +10,7 @@
 pub mod envelope;
 pub mod file;
 pub mod fingerprints;
+pub mod receipts;
 pub mod report;
 pub mod rules;
 pub mod ruling;

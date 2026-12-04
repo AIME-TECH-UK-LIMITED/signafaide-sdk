@@ -12,12 +12,13 @@ from __future__ import annotations
 import ipaddress
 import math
 import re
+import unicodedata
 import socket
 import urllib.parse
 from typing import Any, Callable, Iterable, List, Optional, Sequence, Tuple
 
 from .crypto import HEX64, SALT_RE, hash_json, sha256_hex, verify_sig
-from . import scan
+from . import scan, tool_rules
 from .jcs import canonicalize
 
 # --- constants (§9) -----------------------------------------------------------------------
@@ -37,7 +38,7 @@ MAX_RULE_SET_BYTES = 1 << 20
 
 #: The check ids, in the order of the §2.8 table.
 CHECK_IDS = ("secret", "address", "changed_tool", "fingerprint", "rule", "hidden_instruction")
-DECISION_CHECKS = ("secret", "address", "changed_tool", "fingerprint", "rule", "hidden_instruction")
+DECISION_CHECKS = ("secret", "address", "changed_tool", "fingerprint", "rule", "hidden_instruction", "stop")
 #: The checks of an outcome (§2.8): on the tool's result.
 OUTCOME_CHECKS = ("secret", "hidden_instruction")
 #: The checks a checks file turns on or off (``rule`` is on whenever rules are held).
@@ -92,7 +93,15 @@ FOUND = {
         "tool_shadowing",
         "look_alike_name",
         "possible_hidden_instruction",
+        # spec 1.3 (§12.4): the tool rules
+        "long_description",
+        "hidden_text",
+        "embedded_address",
+        "mixed_scripts",
+        "changed_instruction",
     },
+    # spec 1.3 (§12.3): the emergency stop
+    "stop": {"project", "agent"},
 }
 OPS_VALUE = {"eq", "ne", "lt", "le", "gt", "ge", "in", "not_in", "prefix", "suffix", "contains", "type"}
 OPS_NO_VALUE = {"present", "absent"}
@@ -301,8 +310,8 @@ def rule_errors(r: Any, allow_limit: bool = True, version: Optional[int] = None)
     rid = r["id"]
     if not isinstance(r["about"], str) or len(r["about"]) > 200:
         return f"rule '{rid}': about is text of at most 200 characters"
-    if r["action"] not in ("allow", "block"):
-        return f"rule '{rid}': action must be allow or block"
+    if r["action"] not in ("allow", "block", "hold"):
+        return f"rule '{rid}': action must be allow, block or hold"
     for k, ok in (("tools", _declared_name), ("agents", lambda a: isinstance(a, str) and bool(AGENT_RE.match(a)))):
         v = r[k]
         if v is not None and not (isinstance(v, list) and 1 <= len(v) <= 256 and all(ok(x) for x in v)):
@@ -315,8 +324,8 @@ def rule_errors(r: Any, allow_limit: bool = True, version: Optional[int] = None)
             return f"rule '{rid}': {e}"
     if "limit" in r:
         lim = r["limit"]
-        if r["action"] != "block":
-            return f"rule '{rid}': limit is allowed only on a block rule"
+        if r["action"] == "allow":
+            return f"rule '{rid}': limit is allowed only on a block or hold rule"
         if not isinstance(lim, dict) or set(lim) != {"calls", "seconds", "per"}:
             return f"rule '{rid}': limit is {{calls, seconds, per}}"
         if not is_safe_int(lim["calls"]) or not 1 <= lim["calls"] <= 1_000_000:
@@ -328,8 +337,8 @@ def rule_errors(r: Any, allow_limit: bool = True, version: Optional[int] = None)
     if "state" in r and r["state"] not in ("calibrating", "on"):
         return f"rule '{rid}': state must be calibrating or on"
     if "exceptions" in r:
-        if r["action"] != "block":
-            return f"rule '{rid}': exceptions are allowed only on a block rule"
+        if r["action"] == "allow":
+            return f"rule '{rid}': exceptions are allowed only on a block or hold rule"
         xs = r["exceptions"]
         if not isinstance(xs, list) or not 1 <= len(xs) <= 256:
             return f"rule '{rid}': exceptions is a list of 1 to 256 exceptions"
@@ -392,7 +401,7 @@ def rule_set_errors(doc: Any) -> Optional[str]:
             "approved",
             "rules",
         ),
-        ("fingerprint_exceptions", "protect"),
+        ("fingerprint_exceptions", "protect", "stop", "reviewed"),
         "the rule set",
     )
     if err:
@@ -476,6 +485,38 @@ def rule_set_errors(doc: Any) -> Optional[str]:
             if k in seen:
                 return f"the fingerprint exception {k[0]} {k[1]} is listed twice"
             seen.add(k)
+    # Spec 1.3 (§12.3): the emergency stop; left out when nothing is stopped.
+    if "stop" in doc:
+        st = doc["stop"]
+        if not isinstance(st, dict):
+            return "stop must be {project, agents}"
+        err = _exact(st, ("project", "agents"), (), "stop")
+        if err:
+            return err
+        if not isinstance(st["project"], bool):
+            return "stop.project must be true or false"
+        ags = st["agents"]
+        if not isinstance(ags, list) or len(ags) > 1000:
+            return "stop.agents must be a list of at most 1,000 agent names"
+        if not all(isinstance(a, str) and AGENT_RE.match(a) for a in ags):
+            return "stop.agents holds agent names"
+        if any(ags[i] >= ags[i + 1] for i in range(len(ags) - 1)):
+            return "stop.agents is in code point order, each agent once"
+        if not st["project"] and not ags:
+            return "stop is left out when nothing is stopped"
+    # Spec 1.3 (§12.4): tool definitions a person reviewed.
+    if "reviewed" in doc:
+        rv = doc["reviewed"]
+        if not isinstance(rv, dict) or not 1 <= len(rv) <= 10_000:
+            return "reviewed must be an object of 1 to 10,000 tools (left out when none)"
+        for name, e in rv.items():
+            if not isinstance(e, dict):
+                return "reviewed maps declared tool names to {description, schema}"
+            err = _exact(e, ("description", "schema"), (), "a reviewed entry")
+            if err:
+                return err
+            if not _declared_name(name) or not (is_hex64(e["description"]) and is_hex64(e["schema"])):
+                return "reviewed maps declared tool names to {description, schema} fingerprints"
     err = _rules_list_errors(doc["rules"], True, doc["version"])
     if err:
         return err
@@ -507,7 +548,21 @@ def local_rules_errors(rules: Any) -> Optional[str]:
     err = _rules_list_errors(rules["rules"], allow_limit=False, version=None)
     if err and "unknown field 'limit'" in err:
         return "rules may not use limit: only the witness counts calls"
-    return err
+    if err:
+        return err
+    held = next((r for r in rules["rules"] if r.get("action") == "hold"), None)
+    if held is not None:
+        return f"rule '{held['id']}': local rules may not hold a call: only the witness holds a call for a person's approval"
+    return None
+
+
+def stop_codes(doc: Optional[dict], agent: str) -> List[str]:
+    """Spec 1.3 (§12.3): how the rule set's emergency stop covers *agent*: ``project``, ``agent``,
+    both, or none."""
+    st = doc.get("stop") if isinstance(doc, dict) else None
+    if not isinstance(st, dict):
+        return []
+    return (["project"] if st.get("project") is True else []) + (["agent"] if agent in (st.get("agents") or ()) else [])
 
 
 def applies(rule: dict, agent: str, tool: str) -> bool:
@@ -586,6 +641,7 @@ def evaluate(
     errors: List[str] = []
     blocks: List[str] = []
     allows: List[str] = []
+    holds: List[str] = []
     would_block: List[str] = []
     not_calibrated: List[str] = []
     excepted: List[str] = []
@@ -623,14 +679,17 @@ def evaluate(
         if "limit" in r and count is not None and count(r["limit"]) < r["limit"]["calls"]:
             continue
         if part:
-            (blocks if r["action"] == "block" else allows).append(r["id"])
-        elif r["action"] == "block":
+            {"block": blocks, "hold": holds, "allow": allows}[r["action"]].append(r["id"])
+        elif r["action"] in ("block", "hold"):
+            # A Calibrating hold rule would have stopped the call until a person approved (§12.2).
             would_block.append(r["id"])
     extra = {"would_block": would_block[:16], "not_calibrated": not_calibrated[:16], "excepted": excepted[:16]}
     if errors:
         return {"result": "block", "basis": "error", "matched": errors[:16], **extra}
     if blocks:
         return {"result": "block", "basis": "rule", "matched": blocks[:16], **extra}
+    if holds:
+        return {"result": "hold", "basis": "hold", "matched": holds[:16], **extra}
     if allows:
         return {"result": "allow", "basis": "rule", "matched": allows[:16], **extra}
     return {"result": doc["default"], "basis": "default", "matched": [], **extra}
@@ -655,7 +714,14 @@ def entry_mode(own: str, strict: bool, local: bool) -> str:
 def client_rule_entry(doc: dict, mode: str, set_id: str, agent: str, tool: str, args: Any) -> dict:
     """The client's ``rule`` entry for one rule set (§2.8): §10.3 as a client over the call's arguments, in *mode*."""
     res = evaluate(doc, agent, tool, lambda p: resolve(args, p))
-    e = {"check": "rule", **apply_mode(res["result"], mode), "mode": mode, "set": set_id, "matched": res["matched"]}
+    # A hold is the witness's (§12.2): a client's entry writes it as block.
+    e = {
+        "check": "rule",
+        **apply_mode("block" if res["result"] == "hold" else res["result"], mode),
+        "mode": mode,
+        "set": set_id,
+        "matched": res["matched"],
+    }
     # Spec 1.1: present only when not empty, so an entry without them reads as before.
     if res["would_block"]:
         e["would_block"] = res["would_block"]
@@ -905,7 +971,7 @@ def combined(results: Iterable[dict]) -> str:
 
 
 def _entry_errors(e: Any, kind: str) -> Optional[str]:
-    if not isinstance(e, dict) or e.get("check") not in CHECK_IDS:
+    if not isinstance(e, dict) or e.get("check") not in DECISION_CHECKS:
         return "an entry names an unknown check"
     c = e["check"]
     if kind == "decision" and c not in DECISION_CHECKS:
@@ -936,6 +1002,8 @@ def _entry_errors(e: Any, kind: str) -> Optional[str]:
         and (e["result"] != "note" or (e["mode"] == "watch" and e.get("enforce_result") != "note"))
     ):
         return "a hidden_instruction entry with possible_hidden_instruction (arguments or a result) is a note, never a block"
+    if c == "stop" and (e["result"] != "block" or e["mode"] != "enforce" or not e.get("found")):
+        return 'a stop entry is a block in `mode` "enforce" (On), and names project or agent'
     if c == "rule":
         if not (e["set"] == "local" or (isinstance(e["set"], str) and SET_RE.match(e["set"]))):
             return "a rule entry's set is local or the rule set's id"
@@ -976,7 +1044,7 @@ def checks_errors(env: dict) -> Optional[str]:
     if env["kind"] == "outcome":
         if set(ch) != {"ran", "ruling", "results", "result"}:
             return "the checks of an outcome are {ran, ruling, results, result}"
-        if not isinstance(ch["ran"], bool) or ch["ruling"] not in ("allow", "block", "none", "not_asked"):
+        if not isinstance(ch["ran"], bool) or ch["ruling"] not in ("allow", "block", "none", "not_asked", "approved"):
             return "checks.ran is a boolean and checks.ruling allow, block, none or not_asked"
         if ch["ran"] and ch["ruling"] == "block":
             return "checks.ran is true but checks.ruling is block: a call ruled block never runs"
@@ -1160,22 +1228,26 @@ def ruling_errors(r: Any) -> Optional[str]:
         return "the ruling's record_hash, batch_hash or server_time is invalid"
     if r["ruling"] not in ("allow", "block") or r["mode"] not in ("watch", "enforce"):
         return 'the ruling is allow or block, and its `mode` is "watch" (Calibrating) or "enforce" (On)'
+    stop = r.get("basis") == "stop"
     if watch:
-        if r["ruling"] != "allow":
+        # Spec 1.3 (§12.3): an emergency stop blocks in watch mode too.
+        if r["ruling"] != "allow" and not (stop and r["ruling"] == "block"):
             return 'when the ruling\'s `mode` is "watch" (Calibrating) the ruling is always allow'
         if r["enforce_ruling"] not in ("allow", "block"):
             return "enforce_ruling is allow or block"
     enforce = r["enforce_ruling"] if watch else r["ruling"]
     basis = r["basis"]
-    if basis not in ("rules_version", "fields_missing", "fingerprint", "error", "rule", "default"):
-        return "basis is rules_version, fields_missing, fingerprint, error, rule or default"
-    if basis in ("rules_version", "fields_missing", "fingerprint", "error") and enforce != "block":
+    if basis not in ("stop", "rules_version", "fields_missing", "fingerprint", "error", "rule", "hold", "default"):
+        return "basis is stop, rules_version, fields_missing, fingerprint, error, rule, hold or default"
+    if stop and (r["ruling"] != "block" or enforce != "block"):
+        return "basis stop always blocks, in watch mode too"
+    if basis in ("stop", "rules_version", "fields_missing", "fingerprint", "error", "hold") and enforce != "block":
         return f'basis {basis} always blocks when On (`mode` is "enforce")'
     m = r["matched"]
     if not isinstance(m, list) or len(m) > 16 or not all(isinstance(x, str) and RULE_ID_RE.match(x) for x in m):
         return "matched is a list of at most 16 rule ids"
-    if (not m) == (basis in ("error", "rule")):
-        return "matched names the rules exactly for basis error and rule"
+    if (not m) == (basis in ("error", "rule", "hold")):
+        return "matched names the rules exactly for basis error, rule and hold"
     miss = r["missing"]
     if (
         not isinstance(miss, list)
@@ -1207,8 +1279,8 @@ def ruling_errors(r: Any) -> Optional[str]:
     for k in _RULING_LISTS:
         if k not in r:
             continue
-        if basis not in ("error", "rule", "default") or rules is None:
-            return f"the ruling's {k} comes only from the evaluation of a rule set (basis error, rule or default)"
+        if basis not in ("error", "rule", "hold", "default") or rules is None:
+            return f"the ruling's {k} comes only from the evaluation of a rule set (basis error, rule, hold or default)"
         if k != "excepted" and watch:
             return f'the ruling\'s {k} is about Calibrating rules of a rule set that is On (`mode` is "enforce")'
     return _id_lists_errors(r, _RULING_LISTS, "the ruling")
@@ -1683,7 +1755,14 @@ def decision_instruction_findings(definition: Optional[dict], args: dict) -> dic
 
 
 def definition_findings(
-    definition: Any, self_name: Optional[str] = None, others: Sequence[str] = (), approved: Sequence[str] = ()
+    definition: Any,
+    self_name: Optional[str] = None,
+    others: Sequence[str] = (),
+    approved: Sequence[str] = (),
+    *,
+    approved_text: Optional[str] = None,
+    reviewed: bool = False,
+    matched_out: Optional[List[dict]] = None,
 ) -> dict:
     """The ``hidden_instruction`` check (§8) on what the agent is shown of a tool or a server: every
     string of a tool's definition (name, title, description, schemas, annotations, ``_meta``, any
@@ -1693,9 +1772,21 @@ def definition_findings(
     *approved*: the tools approved earlier for the agent and the server. ``encoded_content`` also
     for a definition too deep or too long to read in full; ``look_alike_name`` for a name that
     passes for another tool's, or mixes scripts."""
+    me_name = definition.get("name") if isinstance(definition, dict) else None
+    if reviewed:
+        # Spec 1.3 (§12.4): a person reviewed this exact definition in the console: only
+        # look_alike_name, which depends on the other tools, is still read.
+        me = self_name if self_name is not None else (me_name if isinstance(me_name, str) else "")
+        out = ["look_alike_name"] if scan.look_alike_name(me or "", others, approved) else []
+        return {"result": "block" if out else "allow", "found": out}
     leaves, over = definition_leaves(definition)
     leaves = [(s, n) for s, n in leaves if not _INERT.match(s)]
     found = set(_instruction_found_in(s for s, _ in leaves))
+    # Spec 1.3 (§12.4): the tool rules of tool-rules.json, on the texts of a tool.
+    matched = tool_rules.tool_verdict(definition, approved_text)
+    found.update(m["code"] for m in matched)
+    if matched_out is not None:  # the rules by id and reason, for the words of a block
+        matched_out.extend(matched)
     if over:
         found.add("encoded_content")
     budget = [scan.DECODE_BUDGET]
@@ -1715,7 +1806,7 @@ def definition_findings(
             found.add("tool_shadowing")
         if "encoded_content" in found and "tool_shadowing" in found:
             break
-    out = sorted(found)
+    out = sorted(found)[:8]  # §2.8: at most 8 codes
     return {"result": "block" if out else "allow", "found": out}
 
 
@@ -1774,7 +1865,7 @@ def checks_file_errors(doc: Any) -> Optional[str]:
         if v2
         else ("format", "mode", "checks", "tools", "addresses", "rules")
     )
-    err = _exact(doc, keys, ("ruling_timeout_ms", "ci", "proposed"), "the checks file")
+    err = _exact(doc, keys, ("ruling_timeout_ms", "hold_timeout_ms", "ci", "proposed"), "the checks file")
     if err:
         return err
     if not v2 and doc["mode"] not in ("watch", "enforce"):
@@ -1846,6 +1937,11 @@ def checks_file_errors(doc: Any) -> Optional[str]:
         is_safe_int(doc["ruling_timeout_ms"]) and 1 <= doc["ruling_timeout_ms"] <= 60_000
     ):
         return "ruling_timeout_ms must be an integer from 1 to 60,000"
+    # Spec 1.3 (§12.2): how long a held call waits for a person.
+    if "hold_timeout_ms" in doc and not (
+        is_safe_int(doc["hold_timeout_ms"]) and 1 <= doc["hold_timeout_ms"] <= 900_000
+    ):
+        return "hold_timeout_ms must be an integer from 1 to 900,000"
     if "proposed" in doc:
         err = _proposed_errors(doc["proposed"], v2, doc["rules"])
         if err:
@@ -2027,6 +2123,14 @@ def agent_checks(items: List[dict]) -> Optional[dict]:
                 sets.add((g["rules"]["set"], g["rules"]["version"], g["rules"]["hash"]))
             if g_ruling in ("allow", "block"):
                 j["ruled"][g_ruling] += 1
+            # Spec 1.3: held calls (§12.2) and the emergency stop (§12.3), written only when not zero.
+            if g_ruling == "block" and g.get("basis") == "hold":
+                j["ruled"]["held"] = j["ruled"].get("held", 0) + 1
+                a = d.get("approval") if isinstance(d.get("approval"), dict) else {}
+                k = {"approve": "approved", "reject": "rejected"}.get(a.get("decision"), "undecided")
+                j.setdefault("held", {"approved": 0, "rejected": 0, "undecided": 0})[k] += 1
+            if g_ruling == "block" and g.get("basis") == "stop":
+                j["ruled"]["stopped"] = j["ruled"].get("stopped", 0) + 1
             if g.get("mode") == "watch" and g.get("enforce_ruling") == "block":
                 j["ruled"]["watch_would_block"] += 1
 
@@ -2049,7 +2153,13 @@ def agent_checks(items: List[dict]) -> Optional[dict]:
                 j["no_ruling"]["ran"] += 1
             else:
                 j["no_ruling"]["not_run"] += 1
-        blocked = c.get("result") == "block" or g_ruling == "block"
+        # A held call that a person approved runs on the approval (§12.2), not after a block.
+        approved = (
+            isinstance(d.get("approval"), dict)
+            and d["approval"].get("decision") == "approve"
+            and oc.get("ruling") == "approved"
+        )
+        blocked = c.get("result") == "block" or (g_ruling == "block" and not approved)
         if blocked and o is not None and o_ran and not o_none:
             j["ran_after_block"].append(d["seq"])
     for i in items:
@@ -2093,6 +2203,8 @@ def checks_lines(agent: str, j: dict) -> List[str]:
         p = (
             [f"{r['allow']} allowed"]
             + ([f"{r['block']} blocked"] if r["block"] else [])
+            + ([f"{r['held']} of them held for a person's approval"] if r.get("held") else [])
+            + ([f"{r['stopped']} of them by the emergency stop"] if r.get("stopped") else [])
             + ([f"{r['watch_would_block']} Calibrating (would have blocked if On)"] if r["watch_would_block"] else [])
             + (
                 [f"{r['calibrating_would_block']} allowed that a Calibrating rule would have blocked if On"]
@@ -2123,6 +2235,12 @@ def checks_lines(agent: str, j: dict) -> List[str]:
         ]
         had = "had no ruling when it was decided" if tot == 1 else "had no ruling when they were decided"
         out.append(f"{agent}: {_n(tot, 'protected call', 'protected calls')} {had}: " + ", ".join(p))
+    h = j.get("held")
+    if h:
+        out.append(
+            f"{agent}: {_n(h['approved'] + h['rejected'] + h['undecided'], 'call', 'calls')} held for a person's approval: "
+            f"{h['approved']} approved, {h['rejected']} rejected, {h['undecided']} not decided"
+        )
     if j["ran_after_block"]:
         k = len(j["ran_after_block"])
         out.append(
@@ -2204,3 +2322,94 @@ def source_words(sources: List[str], version: Optional[int] = None) -> str:
     if "console" in sources:
         parts.append("from the console" + (f" (rule set version {version})" if version is not None else ""))
     return " and ".join(parts)
+
+
+# --- spec 1.3: approvals of held calls (§12.2) and stop records (§12.3) ----------------------
+
+#: ``HOLD_MS`` (§9): how long a held call waits for a person.
+HOLD_MS = 900_000
+
+
+def _by_ok(b: Any) -> bool:
+    if not isinstance(b, dict) or set(b) != {"person", "role"}:
+        return False
+    p = b["person"]
+    return (
+        isinstance(p, str)
+        and re.fullmatch(r"usr_[1-9][0-9]{0,15}", p) is not None
+        and b["role"] in ("owner", "admin", "developer")
+    )
+
+
+def approval_errors(a: Any) -> Optional[str]:
+    """Whether an approval object follows §12.2 field by field."""
+    keys = {"v", "record_hash", "batch_hash", "project", "env", "agent", "tool", "args_hash", "decision", "by", "time"}
+    if not isinstance(a, dict) or set(a) != keys:
+        return "the approval's fields are " + ", ".join(sorted(keys))
+    if a["v"] != 1 or not is_safe_int(a["v"]):
+        return "the approval's v must be 1"
+    if not all(is_hex64(a[k]) for k in ("record_hash", "batch_hash", "args_hash")):
+        return "the approval's record_hash, batch_hash and args_hash are 64 lowercase hex"
+    if not (isinstance(a["project"], str) and PROJECT_RE.match(a["project"])) or a["env"] not in ("test", "live"):
+        return "the approval names a project and an env (test or live)"
+    if not (isinstance(a["agent"], str) and AGENT_RE.match(a["agent"])) or not (
+        isinstance(a["tool"], str) and 1 <= len(a["tool"]) <= 128
+    ):
+        return "the approval names an agent and a tool"
+    if a["decision"] not in ("approve", "reject"):
+        return "the approval's decision is approve or reject"
+    if not _by_ok(a["by"]):
+        return "the approval's by is {person: usr_<id>, role: owner, admin or developer}"
+    if not _valid_time(a["time"]):
+        return "the approval's time is a protocol time"
+    return None
+
+
+def identity_errors(st: Any) -> Optional[str]:
+    """Whether an identity statement follows §12.5 field by field: ``{user_id, email, project, issued_at}``."""
+    keys = {"user_id", "email", "project", "issued_at"}
+    if not isinstance(st, dict) or set(st) != keys:
+        return "the identity statement's fields are " + ", ".join(sorted(keys))
+    if not (isinstance(st["user_id"], str) and re.fullmatch(r"usr_[1-9][0-9]{0,15}", st["user_id"])):
+        return "the identity statement's user_id is usr_ and a decimal number"
+    e = st["email"]
+    if not (
+        isinstance(e, str)
+        and 3 <= len(e) <= 254
+        and e.count("@") == 1
+        and not e.startswith("@")
+        and not e.endswith("@")
+        and not any(c == " " or unicodedata.category(c) == "Cc" for c in e)
+    ):
+        return "the identity statement's email is an email address"
+    if not (isinstance(st["project"], str) and PROJECT_RE.match(st["project"])):
+        return "the identity statement names a project"
+    if not _valid_time(st["issued_at"]):
+        return "the identity statement's issued_at is a protocol time"
+    return None
+
+
+def stop_errors(st: Any) -> Optional[str]:
+    """Whether a stop record follows §12.3 field by field."""
+    keys = {"v", "project", "env", "seq", "prev", "agent", "stop", "by", "time"}
+    if not isinstance(st, dict) or set(st) != keys:
+        return "the stop record's fields are " + ", ".join(sorted(keys))
+    if st["v"] != 1 or not is_safe_int(st["v"]):
+        return "the stop record's v must be 1"
+    if not (isinstance(st["project"], str) and PROJECT_RE.match(st["project"])) or st["env"] not in ("test", "live"):
+        return "the stop record names a project and an env (test or live)"
+    if not is_safe_int(st["seq"]) or st["seq"] < 1:
+        return "the stop record's seq is 1 or more"
+    if not ((st["seq"] == 1 and st["prev"] is None) or (st["seq"] > 1 and is_hex64(st["prev"]))):
+        return "the stop record's prev is the stop_hash of seq - 1, null exactly when seq is 1"
+    if not (st["agent"] is None or (isinstance(st["agent"], str) and AGENT_RE.match(st["agent"]))):
+        return "the stop record's agent is null (the project) or an agent name"
+    if not isinstance(st["stop"], bool):
+        return "the stop record's stop is true or false"
+    if not _by_ok(st["by"]):
+        return "the stop record's by is {person: usr_<id>, role: owner, admin or developer}"
+    if st["stop"] is False and st["by"]["role"] not in ("owner", "admin"):
+        return "only an admin or owner lifts a stop"
+    if not _valid_time(st["time"]):
+        return "the stop record's time is a protocol time"
+    return None

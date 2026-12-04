@@ -51,6 +51,10 @@ import {
   disclosedErrors,
   localRulesErrors,
   rulingErrors,
+  approvalErrors,
+  identityErrors,
+  stopErrors,
+  HOLD_MS,
   type AgentChecks,
 } from "./checks.js";
 import { ruleSetLines, ruleSetWords, type RuleSetWords } from "./words.js";
@@ -404,6 +408,9 @@ export class Report {
   rules: RuleSetWords[] = [];
   /** Spec 1.2: the kinds of the pack's verified signatures; null for local state and an unreadable pack. */
   signatures: Signatures | null = null;
+  /** Spec 1.3: what people decided, from the pack's signed approvals and stop records (§12.2,
+   * §12.3), in pack order. A report, never a failure. */
+  people: string[] = [];
 
   constructor(
     readonly checks: Check[],
@@ -521,6 +528,7 @@ export class Report {
     out.push(...this.telemetryLines().map((l) => `telemetry: ${l}`));
     out.push(...this.toolChecksLines().map((l) => `tool-call checks: ${l}`));
     out.push(...this.rulesLines().map((l) => `rules: ${l}`));
+    out.push(...this.people.map((l) => `people: ${l}`));
     if (this.signatures) out.push(`signatures: ${signaturesLine(this.signatures)}`);
     out.push(...this.after);
     out.push(...this.blocked.map((b) => `BLOCKED ${b}`));
@@ -564,6 +572,7 @@ export class Report {
       tool_call_checks: this.toolChecks,
       rules: this.rules,
       signatures: this.signatures,
+      ...(this.people.length ? { people: this.people } : {}),
       ...(this.after.length ? { not_yet: this.after } : {}),
       ...(this.blocked.length ? { blocked: this.blocked } : {}),
     };
@@ -825,6 +834,20 @@ export function exportStatement(pack: any): object {
       return hashJson(e.rules);
     });
   }
+  // Spec 1.3 (§12.3): the stop records, so none can be dropped.
+  if (pack.stops !== undefined && pack.stops !== null) {
+    out.stops = pack.stops.map((e: any) => {
+      if (!e || typeof e !== "object" || e.stop === undefined) throw new Error("a stops entry has no stop");
+      return hashJson(e.stop);
+    });
+  }
+  // Spec 1.3 (§12.2): every approval a record carries, so none can be taken out.
+  const approvals = (Array.isArray(pack.records) ? pack.records : [])
+    .filter(
+      (r: any) => r && typeof r === "object" && r.receipt && typeof r.receipt === "object" && "approval" in r.receipt,
+    )
+    .map((r: any) => hashJson(r.receipt.approval));
+  if (approvals.length) out.approvals = approvals;
   return out;
 }
 
@@ -969,6 +992,7 @@ export function verifyPack(pack: any, serviceKeys: KeyDoc[] | null, opts: PackOp
   report.toolChecks = v.toolChecks;
   report.rules = v.rules;
   report.signatures = v.signatures();
+  report.people = v.people;
   return report;
 }
 
@@ -1068,7 +1092,9 @@ function packError(pack: any): string | null {
         k !== "local_rules" &&
         k !== "service_pq_keys" &&
         k !== "batches" &&
-        k !== "receipt_heads",
+        k !== "receipt_heads" &&
+        k !== "stops" &&
+        k !== "identities",
     )
     .sort();
   if (extra.length) return `unknown field \`${extra[0]}\``;
@@ -1077,6 +1103,8 @@ function packError(pack: any): string | null {
   if (typeof pack.export_sig !== "string") return "`export_sig` must be a string";
   if ("rule_sets" in pack && !Array.isArray(pack.rule_sets)) return "`rule_sets` must be a list";
   if ("local_rules" in pack && !Array.isArray(pack.local_rules)) return "`local_rules` must be a list";
+  if ("stops" in pack && !Array.isArray(pack.stops)) return "`stops` must be a list";
+  if ("identities" in pack && !Array.isArray(pack.identities)) return "`identities` must be a list";
   if (pack.env !== "test" && pack.env !== "live") return "env must be test or live";
   if (!validProjectId(pack.project)) return "project is not a valid project id";
   if ("project_name" in pack) {
@@ -1286,12 +1314,22 @@ class Verifier {
     return k;
   }
 
-  private anyKey(domain: "head" | "anchor" | "export", h: string, sig: string, at: unknown): boolean {
+  private anyKey(
+    domain: "head" | "anchor" | "export" | "approval" | "stop" | "identity",
+    h: string,
+    sig: string,
+    at: unknown,
+  ): boolean {
     return this.anyKeyKind(domain, h, sig, at) !== null;
   }
 
   /** The kind of the signature when a key active at `at` and not revoked verifies it, else null. */
-  private anyKeyKind(domain: "head" | "anchor" | "export", h: string, sig: string, at: unknown): SigKind | null {
+  private anyKeyKind(
+    domain: "head" | "anchor" | "export" | "approval" | "stop" | "identity",
+    h: string,
+    sig: string,
+    at: unknown,
+  ): SigKind | null {
     const t = ms(at);
     for (const k of this.serviceKeys) {
       if (this.revoked.includes(k.key_id) || !active(k, t)) continue;
@@ -1583,6 +1621,7 @@ class Verifier {
             checks: e.checks,
             decision_seq: e.ref ? (seqOf.get(e.ref) ?? null) : null,
             ruling: r.receipt?.ruling,
+            approval: r.receipt?.approval,
           };
         });
       const j = agentChecks(items);
@@ -1671,7 +1710,114 @@ class Verifier {
       if (rulings.has(h) && rulings.get(h) !== gh) acc.fail(item, "two different rulings for one record");
       if (!rulings.has(h)) rulings.set(h, gh);
     }
+    this.checkPeople(shipped, acc);
     return batches;
+  }
+
+  /** Spec 1.3: what people decided, from the pack's signed approvals and stop records. */
+  people: string[] = [];
+
+  /** Spec 1.3: a person's decision on a held call (§12.2), on the receipt of its decision, and the
+   * emergency stop records (§12.3); each signed, and each said in the report. */
+  private checkPeople(shipped: { label: string; r: any; h: string }[], acc: any): void {
+    // Spec 1.3 (§12.5): identity statements put a person's email beside the id; one that fails to
+    // verify is a failure, never shown.
+    const names = new Map<string, string>();
+    const ids: any[] = Array.isArray(this.x.pack?.identities) ? this.x.pack.identities : [];
+    ids.forEach((st, i) => {
+      const item = `identities[${i}]`;
+      acc.checked += 1;
+      if (
+        !st ||
+        typeof st !== "object" ||
+        Object.keys(st).length !== 2 ||
+        !("identity" in st) ||
+        typeof st.identity_sig !== "string"
+      )
+        return acc.fail(item, "an identities entry is {identity, identity_sig}");
+      const s = st.identity;
+      const err = identityErrors(s);
+      if (err) return acc.fail(item, err);
+      if (s.project !== this.x.pack.project)
+        return acc.fail(item, "the identity statement names another project than the pack");
+      if (!this.anyKey("identity", hashJson(s), st.identity_sig, s.issued_at))
+        return acc.fail(item, `identity_sig does not verify with a service key active at ${s.issued_at}`);
+      if (names.has(s.user_id) && names.get(s.user_id) !== s.email)
+        acc.fail(item, `two identity statements name ${s.user_id} with different emails`);
+      else names.set(s.user_id, s.email);
+    });
+    const named = new Set<string>();
+    const who = (by: any): string => {
+      named.add(by.person);
+      return names.has(by.person) ? `${by.person} ${names.get(by.person)} (${by.role})` : `${by.person} (${by.role})`;
+    };
+    for (const { label, r } of shipped) {
+      const rc = r.receipt;
+      const item = `approval on ${label}`;
+      // As the Rust core reads it: `approval` is present when its key is (null included, which
+      // then fails); `approval_sig: null` is an absent signature.
+      const a = rc.approval;
+      const sig = rc.approval_sig === null ? undefined : rc.approval_sig;
+      if (!("approval" in rc) && sig === undefined) continue;
+      if (!("approval" in rc) || sig === undefined) {
+        acc.fail(item, "approval and approval_sig come together");
+        continue;
+      }
+      acc.checked += 1;
+      const err = approvalErrors(a);
+      if (err) {
+        acc.fail(item, err);
+        continue;
+      }
+      if (!this.anyKey("approval", hashJson(a), sig, a.time))
+        acc.fail(item, `approval_sig does not verify with a service key active at ${a.time}`);
+      const e = r.envelope;
+      if (
+        a.record_hash !== rc.record_hash ||
+        a.batch_hash !== rc.batch_hash ||
+        a.project !== e.project ||
+        a.env !== e.env ||
+        a.agent !== e.agent ||
+        a.tool !== e.name
+      )
+        acc.fail(item, "the approval names another record, batch, project, env, agent or tool than its receipt");
+      const g = rc.ruling;
+      const held = g && typeof g === "object" && g.basis === "hold" ? ms(g.server_time) : null;
+      const t = ms(a.time);
+      if (held === null || held === undefined || Number.isNaN(held))
+        acc.fail(item, "an approval is only on the receipt of a decision ruled with basis hold");
+      else if (t === null || t === undefined || Number.isNaN(t) || t < held || t > held + HOLD_MS)
+        acc.fail(item, "the approval's time is not within HOLD_MS (15 minutes) of the held ruling");
+      else
+        this.people.push(
+          `held call ${a.decision === "approve" ? "approved" : "rejected"} by ${who(a.by)} at ${a.time}: ${label}`,
+        );
+    }
+    const stops: any[] = Array.isArray(this.x.pack?.stops) ? this.x.pack.stops : [];
+    stops.forEach((st, i) => {
+      const item = `stops[${i}]`;
+      acc.checked += 1;
+      if (
+        !st ||
+        typeof st !== "object" ||
+        Object.keys(st).length !== 2 ||
+        !("stop" in st) ||
+        typeof st.stop_sig !== "string"
+      )
+        return acc.fail(item, "a stops entry is {stop, stop_sig}");
+      const s = st.stop;
+      const err = stopErrors(s);
+      if (err) return acc.fail(item, err);
+      if (s.project !== this.x.pack.project || s.env !== this.x.pack.env)
+        acc.fail(item, "the stop record names another project or env than the pack");
+      if (!this.anyKey("stop", hashJson(s), st.stop_sig, s.time))
+        return acc.fail(item, `stop_sig does not verify with a service key active at ${s.time}`);
+      const whom = s.agent !== null ? `agent ${s.agent}` : "the project";
+      this.people.push(`emergency stop ${s.stop ? "on" : "lifted"} for ${whom} by ${who(s.by)} at ${s.time}`);
+    });
+    // A statement for a person no approval or stop record of the pack names is not used: it fails.
+    for (const uid of [...names.keys()].filter((u) => !named.has(u)).sort())
+      acc.fail("identities", `an identity statement names ${uid}, whom no approval or stop record of the pack names`);
   }
 
   // 7

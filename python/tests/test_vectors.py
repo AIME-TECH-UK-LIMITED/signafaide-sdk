@@ -390,6 +390,9 @@ def test_variants(v, bls):
         assert r.to_dict()["rules"] == case["expect"]["rules"], case["name"]
         assert r.rules_lines() == case["expect"]["rules_lines"], case["name"]
         assert all(f"rules: {line}" in str(r).splitlines() for line in case["expect"]["rules_lines"]), case["name"]
+        # Spec 1.3: what people decided (approvals of held calls, emergency stops).
+        assert r.people == case["expect"].get("people_lines", []), case["name"]
+        assert all(f"people: {line}" in str(r).splitlines() for line in r.people), case["name"]
     assert sum(1 for c in v["variants"] if c["expect"]["rules_lines"]) >= 2
     assert (
         sum(1 for c in v["variants"] if any(x["declared_at_seq"] is not None for x in c["expect"]["coverage"].values()))
@@ -408,7 +411,7 @@ def test_pack_without_bls_says_not_checked(v):
 
 
 def test_tampered_packs(v, bls):
-    assert len(v["tampered"]) == 82
+    assert len(v["tampered"]) == 89
     for case in v["tampered"]:
         keys, o = options(case, v, drand=bls)
         r = verify_pack(case["pack"], keys, **o)
@@ -443,7 +446,10 @@ def test_the_published_service_keys_ship_with_the_package():
     spec = (Path(__file__).resolve().parents[2] / "spec" / "service-keys.json").read_text()
     shipped = resources.files("signafaide").joinpath("service-keys.json").read_text()
     assert shipped == spec
-    assert json.loads(spec)["keys"] == list(DEFAULT_SERVICE_KEYS)
+    # A hybrid key's ML-DSA-65 half is in the document's pq_keys; the SDK holds it on the key.
+    from signafaide.crypto import attach_pq_keys
+
+    assert attach_pq_keys(json.loads(spec)) == list(DEFAULT_SERVICE_KEYS)
     from signafaide.checks_runtime import DEFAULT_REVOKED
 
     assert [r["key_id"] for r in json.loads(spec).get("revoked", [])] == list(DEFAULT_REVOKED)

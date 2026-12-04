@@ -108,6 +108,7 @@ pub fn rule(r: &Rule) -> String {
     let action = match r.action {
         Action::Block => "Block",
         Action::Allow => "Allow",
+        Action::Hold => "Hold",
     };
     let tools = match &r.tools {
         None => "any tool".to_string(),
@@ -144,7 +145,13 @@ pub fn rule(r: &Rule) -> String {
             r.exceptions.iter().map(exception).collect::<Vec<_>>().join(" or ")
         )
     };
-    format!("{action} {tools}{agents}{when}{except}")
+    // Spec 1.3 (§12.2): `Hold <tools><agents> for a person's approval<when><except>`.
+    let held = if r.action == Action::Hold {
+        " for a person's approval"
+    } else {
+        ""
+    };
+    format!("{action} {tools}{agents}{held}{when}{except}")
 }
 
 /// A limit's window as the console says it: `1 minute` for 60 seconds, `2 hours`, `90 seconds`.
@@ -166,7 +173,8 @@ fn plural_number(n: i64, one: &str, many: &str) -> String {
 pub fn default(a: Action) -> String {
     match a {
         Action::Allow => "Allow every call that no rule matches".to_string(),
-        Action::Block => "Block every call that no rule matches".to_string(),
+        // A default is never `hold` (§10.1); a block is the nearest reading.
+        Action::Block | Action::Hold => "Block every call that no rule matches".to_string(),
     }
 }
 

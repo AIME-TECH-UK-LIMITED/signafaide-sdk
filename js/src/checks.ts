@@ -10,6 +10,7 @@
 
 import { HEX64, SALT_RE, hashJson, sha256Hex, verifySig, type Domain } from "./crypto.js";
 import { byCodePoint } from "./coverage.js";
+import { toolVerdict, type MatchedRule } from "./tool-rules.js";
 import { JsonNumber, canonicalBytes, canonicalize } from "./jcs.js";
 import {
   BEARER_RE,
@@ -60,7 +61,15 @@ const MAX_RULE_SET_BYTES = 1 << 20;
 
 /** The check ids, in the order of the §2.8 table. */
 export const CHECK_IDS = ["secret", "address", "changed_tool", "fingerprint", "rule", "hidden_instruction"] as const;
-export const DECISION_CHECKS = ["secret", "address", "changed_tool", "fingerprint", "rule", "hidden_instruction"];
+export const DECISION_CHECKS = [
+  "secret",
+  "address",
+  "changed_tool",
+  "fingerprint",
+  "rule",
+  "hidden_instruction",
+  "stop",
+];
 /** The checks of an outcome (§2.8): on the tool's result. */
 export const OUTCOME_CHECKS = ["secret", "hidden_instruction"];
 /** The checks a checks file turns on or off (`rule` is on whenever rules are held). */
@@ -117,7 +126,15 @@ const FOUND: Record<string, Set<string>> = {
     "tool_shadowing",
     "look_alike_name",
     "possible_hidden_instruction",
+    // spec 1.3 (§12.4): the tool rules
+    "long_description",
+    "hidden_text",
+    "embedded_address",
+    "mixed_scripts",
+    "changed_instruction",
   ]),
+  // spec 1.3 (§12.3): the emergency stop
+  stop: new Set(["project", "agent"]),
 };
 const OPS_VALUE = new Set(["eq", "ne", "lt", "le", "gt", "ge", "in", "not_in", "prefix", "suffix", "contains", "type"]);
 const OPS_NO_VALUE = new Set(["present", "absent"]);
@@ -299,7 +316,8 @@ export function ruleErrors(r: unknown, allowLimit = true, version: number | null
   const rid = r.id;
   if (typeof r.about !== "string" || cpLen(r.about) > 200)
     return `rule '${rid}': about is text of at most 200 characters`;
-  if (r.action !== "allow" && r.action !== "block") return `rule '${rid}': action must be allow or block`;
+  if (r.action !== "allow" && r.action !== "block" && r.action !== "hold")
+    return `rule '${rid}': action must be allow, block or hold`;
   const lists: [string, (x: unknown) => boolean][] = [
     ["tools", declaredNameOk],
     ["agents", (a) => typeof a === "string" && AGENT_RE.test(a)],
@@ -316,7 +334,7 @@ export function ruleErrors(r: unknown, allowLimit = true, version: number | null
   }
   if ("limit" in r) {
     const lim = r.limit;
-    if (r.action !== "block") return `rule '${rid}': limit is allowed only on a block rule`;
+    if (r.action === "allow") return `rule '${rid}': limit is allowed only on a block or hold rule`;
     if (!sameSet(lim, ["calls", "seconds", "per"])) return `rule '${rid}': limit is {calls, seconds, per}`;
     if (!isSafeInt(lim.calls) || lim.calls < 1 || lim.calls > 1_000_000)
       return `rule '${rid}': limit.calls is 1 to 1,000,000`;
@@ -328,7 +346,7 @@ export function ruleErrors(r: unknown, allowLimit = true, version: number | null
   if ("state" in r && r.state !== "calibrating" && r.state !== "on")
     return `rule '${rid}': state must be calibrating or on`;
   if ("exceptions" in r) {
-    if (r.action !== "block") return `rule '${rid}': exceptions are allowed only on a block rule`;
+    if (r.action === "allow") return `rule '${rid}': exceptions are allowed only on a block or hold rule`;
     const xs = r.exceptions;
     if (!Array.isArray(xs) || xs.length < 1 || xs.length > 256)
       return `rule '${rid}': exceptions is a list of 1 to 256 exceptions`;
@@ -389,7 +407,7 @@ export function ruleSetErrors(doc: unknown): string | null {
       "approved",
       "rules",
     ],
-    ["fingerprint_exceptions", "protect"],
+    ["fingerprint_exceptions", "protect", "stop", "reviewed"],
     "the rule set",
   );
   if (err) return err;
@@ -465,6 +483,33 @@ export function ruleSetErrors(doc: unknown): string | null {
       seen.add(k);
     }
   }
+  // Spec 1.3 (§12.3): the emergency stop; left out when nothing is stopped.
+  if ("stop" in doc) {
+    const st = doc.stop;
+    if (!isObj(st)) return "stop must be {project, agents}";
+    const err = exact(st, ["project", "agents"], [], "stop");
+    if (err) return err;
+    if (typeof st.project !== "boolean") return "stop.project must be true or false";
+    const ags = st.agents;
+    if (!Array.isArray(ags) || ags.length > 1000) return "stop.agents must be a list of at most 1,000 agent names";
+    if (!ags.every((a: unknown) => typeof a === "string" && AGENT_RE.test(a))) return "stop.agents holds agent names";
+    for (let i = 0; i + 1 < ags.length; i++)
+      if (byCodePoint(ags[i], ags[i + 1]) >= 0) return "stop.agents is in code point order, each agent once";
+    if (!st.project && !ags.length) return "stop is left out when nothing is stopped";
+  }
+  // Spec 1.3 (§12.4): tool definitions a person reviewed.
+  if ("reviewed" in doc) {
+    const rv = doc.reviewed;
+    if (!isObj(rv) || Object.keys(rv).length < 1 || Object.keys(rv).length > 10_000)
+      return "reviewed must be an object of 1 to 10,000 tools (left out when none)";
+    for (const [name, x] of Object.entries(rv)) {
+      if (!isObj(x)) return "reviewed maps declared tool names to {description, schema}";
+      const err = exact(x as Json, ["description", "schema"], [], "a reviewed entry");
+      if (err) return err;
+      if (!declaredNameOk(name) || !isHex64((x as Json).description) || !isHex64((x as Json).schema))
+        return "reviewed maps declared tool names to {description, schema} fingerprints";
+    }
+  }
   const e = rulesListErrors(doc.rules, true, doc.version);
   if (e) return e;
   if (doc.mode === "watch") {
@@ -490,7 +535,21 @@ export function localRulesErrors(rules: unknown): string | null {
   if (rules.default !== "allow" && rules.default !== "block") return "rules.default must be allow or block";
   const e = rulesListErrors(rules.rules, false, null);
   if (e && e.includes("unknown field 'limit'")) return "rules may not use limit: only the witness counts calls";
-  return e;
+  if (e) return e;
+  const held = rules.rules.find((r: Json) => r.action === "hold");
+  if (held)
+    return `rule '${held.id}': local rules may not hold a call: only the witness holds a call for a person's approval`;
+  return null;
+}
+
+/** Spec 1.3 (§12.3): how the rule set's emergency stop covers `agent`: `project`, `agent`, both, or none. */
+export function stopCodes(doc: Json | null | undefined, agent: string): string[] {
+  const st = isObj(doc) ? doc.stop : null;
+  if (!isObj(st)) return [];
+  return [
+    ...(st.project === true ? ["project"] : []),
+    ...(Array.isArray(st.agents) && st.agents.includes(agent) ? ["agent"] : []),
+  ];
 }
 
 export function applies(rule: Json, agent: string, tool: string): boolean {
@@ -554,8 +613,8 @@ export function disclosure(
 }
 
 export interface Evaluation {
-  result: "allow" | "block";
-  basis: "error" | "rule" | "default";
+  result: "allow" | "block" | "hold";
+  basis: "error" | "rule" | "hold" | "default";
   matched: string[];
   /** Spec 1.1: the Calibrating rules (in enforce mode) that would have blocked the call. */
   would_block: string[];
@@ -580,6 +639,7 @@ export function evaluate(
   const avail = (p: string): boolean => !available || available(p);
   const errors: string[] = [];
   const blocks: string[] = [];
+  const holds: string[] = [];
   const allows: string[] = [];
   const wouldBlock: string[] = [];
   const notCalibrated: string[] = [];
@@ -613,8 +673,9 @@ export function evaluate(
       continue;
     }
     if ("limit" in r && count && count(r.limit) < r.limit.calls) continue;
-    if (part) (r.action === "block" ? blocks : allows).push(r.id);
-    else if (r.action === "block") wouldBlock.push(r.id);
+    if (part) (r.action === "block" ? blocks : r.action === "hold" ? holds : allows).push(r.id);
+    // A Calibrating hold rule would have stopped the call until a person approved (§12.2).
+    else if (r.action === "block" || r.action === "hold") wouldBlock.push(r.id);
   }
   const extra = {
     would_block: wouldBlock.slice(0, 16),
@@ -623,6 +684,7 @@ export function evaluate(
   };
   if (errors.length) return { result: "block", basis: "error", matched: errors.slice(0, 16), ...extra };
   if (blocks.length) return { result: "block", basis: "rule", matched: blocks.slice(0, 16), ...extra };
+  if (holds.length) return { result: "hold", basis: "hold", matched: holds.slice(0, 16), ...extra };
   if (allows.length) return { result: "allow", basis: "rule", matched: allows.slice(0, 16), ...extra };
   return { result: doc.default, basis: "default", matched: [], ...extra };
 }
@@ -652,7 +714,14 @@ export function clientRuleEntry(
   args: unknown,
 ): Json {
   const res = evaluate(doc, agent, tool, (p) => resolve(args, p));
-  const e: Json = { check: "rule", ...applyMode(res.result, mode), mode, set: setId, matched: res.matched };
+  // A hold is the witness's (§12.2): a client's entry writes it as block.
+  const e: Json = {
+    check: "rule",
+    ...applyMode(res.result === "hold" ? "block" : res.result, mode),
+    mode,
+    set: setId,
+    matched: res.matched,
+  };
   // Spec 1.1: present only when not empty, so an entry without them reads as before.
   if (res.would_block.length) e.would_block = res.would_block;
   if (res.excepted.length) e.excepted = res.excepted;
@@ -911,7 +980,8 @@ export function combined(results: Iterable<Record<string, any>>): Result {
 }
 
 function entryErrors(e: unknown, kind: string): string | null {
-  if (!isObj(e) || !(CHECK_IDS as readonly string[]).includes(e.check)) return "an entry names an unknown check";
+  if (!isObj(e) || !([...CHECK_IDS, "stop"] as readonly string[]).includes(e.check))
+    return "an entry names an unknown check";
   const c: string = e.check;
   if (kind === "decision" && !DECISION_CHECKS.includes(c)) return `the check '${c}' is not a check of a decision`;
   if (kind === "outcome" && !OUTCOME_CHECKS.includes(c)) return `the check '${c}' is not a check of an outcome`;
@@ -939,6 +1009,8 @@ function entryErrors(e: unknown, kind: string): string | null {
   ) {
     return "a hidden_instruction entry with possible_hidden_instruction (arguments or a result) is a note, never a block";
   }
+  if (c === "stop" && (e.result !== "block" || e.mode !== "enforce" || !Array.isArray(e.found) || !e.found.length))
+    return 'a stop entry is a block in `mode` "enforce" (On), and names project or agent';
   if (c === "rule") {
     if (!(e.set === "local" || (typeof e.set === "string" && SET_RE.test(e.set))))
       return "a rule entry's set is local or the rule set's id";
@@ -979,7 +1051,7 @@ export function checksErrors(env: Json): string | null {
   if (env.kind === "outcome") {
     if (!sameSet(ch, ["ran", "ruling", "results", "result"]))
       return "the checks of an outcome are {ran, ruling, results, result}";
-    if (typeof ch.ran !== "boolean" || !["allow", "block", "none", "not_asked"].includes(ch.ruling))
+    if (typeof ch.ran !== "boolean" || !["allow", "block", "none", "not_asked", "approved"].includes(ch.ruling))
       return "checks.ran is a boolean and checks.ruling allow, block, none or not_asked";
     if (ch.ran && ch.ruling === "block")
       return "checks.ran is true but checks.ruling is block: a call ruled block never runs";
@@ -1167,21 +1239,28 @@ export function rulingErrors(r: unknown): string | null {
     return "the ruling's record_hash, batch_hash or server_time is invalid";
   if ((r.ruling !== "allow" && r.ruling !== "block") || (r.mode !== "watch" && r.mode !== "enforce"))
     return 'the ruling is allow or block, and its `mode` is "watch" (Calibrating) or "enforce" (On)';
+  const stop = r.basis === "stop";
   if (watch) {
-    if (r.ruling !== "allow") return 'when the ruling\'s `mode` is "watch" (Calibrating) the ruling is always allow';
+    // Spec 1.3 (§12.3): an emergency stop blocks in watch mode too.
+    if (r.ruling !== "allow" && !(stop && r.ruling === "block"))
+      return 'when the ruling\'s `mode` is "watch" (Calibrating) the ruling is always allow';
     if (r.enforce_ruling !== "allow" && r.enforce_ruling !== "block") return "enforce_ruling is allow or block";
   }
   const enforce = watch ? r.enforce_ruling : r.ruling;
   const basis = r.basis;
-  if (!["rules_version", "fields_missing", "fingerprint", "error", "rule", "default"].includes(basis))
-    return "basis is rules_version, fields_missing, fingerprint, error, rule or default";
-  if (["rules_version", "fields_missing", "fingerprint", "error"].includes(basis) && enforce !== "block")
+  if (!["stop", "rules_version", "fields_missing", "fingerprint", "error", "rule", "hold", "default"].includes(basis))
+    return "basis is stop, rules_version, fields_missing, fingerprint, error, rule, hold or default";
+  if (stop && (r.ruling !== "block" || enforce !== "block")) return "basis stop always blocks, in watch mode too";
+  if (
+    ["stop", "rules_version", "fields_missing", "fingerprint", "error", "hold"].includes(basis) &&
+    enforce !== "block"
+  )
     return `basis ${basis} always blocks when On (\`mode\` is \"enforce\")`;
   const m = r.matched;
   if (!Array.isArray(m) || m.length > 16 || !m.every((x: unknown) => typeof x === "string" && RULE_ID_RE.test(x)))
     return "matched is a list of at most 16 rule ids";
-  if ((m.length === 0) === (basis === "error" || basis === "rule"))
-    return "matched names the rules exactly for basis error and rule";
+  if ((m.length === 0) === (basis === "error" || basis === "rule" || basis === "hold"))
+    return "matched names the rules exactly for basis error, rule and hold";
   const miss = r.missing;
   if (!Array.isArray(miss) || miss.length > 64 || !miss.every(pointerOk) || !sortedUnique(miss))
     return "missing is a list of at most 64 pointers in code point order";
@@ -1209,8 +1288,8 @@ export function rulingErrors(r: unknown): string | null {
     return "the ruling's reason is 1 to 300 characters";
   for (const k of RULING_LISTS) {
     if (!(k in r)) continue;
-    if (!["error", "rule", "default"].includes(basis) || rules === null)
-      return `the ruling's ${k} comes only from the evaluation of a rule set (basis error, rule or default)`;
+    if (!["error", "rule", "hold", "default"].includes(basis) || rules === null)
+      return `the ruling's ${k} comes only from the evaluation of a rule set (basis error, rule, hold or default)`;
     if (k !== "excepted" && watch)
       return `the ruling's ${k} is about Calibrating rules of a rule set that is On (\`mode\` is \"enforce\")`;
   }
@@ -1764,6 +1843,13 @@ export interface DefinitionContext {
   /** The names of the tools approved earlier for the agent and the server (local approvals), for
    * `look_alike_name`. */
   approved?: readonly string[];
+  /** Spec 1.3 (§12.4): the description this machine approved earlier, when it differs (the
+   * `added` tool rule). */
+  approvedText?: string | null;
+  /** Spec 1.3 (§12.4): a person reviewed this exact definition in the console. */
+  reviewed?: boolean;
+  /** Receives the tool rules that matched, by id and reason, for the words of a block. */
+  matched?: MatchedRule[];
 }
 
 /** The `hidden_instruction` check (§8) on what the agent is shown of a tool or a server: every
@@ -1774,6 +1860,13 @@ export interface DefinitionContext {
  * about other tools) and `look_alike_name` (a name that passes for another tool's, or mixes
  * scripts). `{result, found}` in enforce mode: `block`. */
 export function definitionFindings(definition: unknown, ctx: DefinitionContext = {}): Findings {
+  if (ctx.reviewed) {
+    // Spec 1.3 (§12.4): a person reviewed this exact definition in the console: only
+    // look_alike_name, which depends on the other tools, is still read.
+    const me = ctx.self ?? (isObj(definition) && typeof definition.name === "string" ? definition.name : "");
+    const out = lookAlikeName(me, ctx.others ?? [], ctx.approved ?? []) ? ["look_alike_name"] : [];
+    return { result: out.length ? "block" : "allow", found: out };
+  }
   const { leaves, over } = definitionLeaves(definition);
   const read = leaves.filter(([x]) => !INERT.test(x));
   const found = new Set(instructionFoundIn(read.map((x) => x[0])));
@@ -1786,7 +1879,11 @@ export function definitionFindings(definition: unknown, ctx: DefinitionContext =
     if (!found.has("tool_shadowing") && hasShadowing(raw, self, ctx.others ?? [])) found.add("tool_shadowing");
     if (found.has("encoded_content") && found.has("tool_shadowing")) break;
   }
-  const out = [...found].sort(byCodePoint);
+  // Spec 1.3 (§12.4): the tool rules of tool-rules.json, on the texts of a tool.
+  const matched = toolVerdict(definition, ctx.approvedText ?? null);
+  for (const m of matched) found.add(m.code);
+  ctx.matched?.push(...matched);
+  const out = [...found].sort(byCodePoint).slice(0, 8); // §2.8: at most 8 codes
   return { result: out.length ? "block" : "allow", found: out };
 }
 
@@ -1850,7 +1947,7 @@ export function checksFileErrors(doc: unknown): string | null {
     v2
       ? ["format", "checks", "tools", "addresses", "rules"]
       : ["format", "mode", "checks", "tools", "addresses", "rules"],
-    ["ruling_timeout_ms", "ci", "proposed"],
+    ["ruling_timeout_ms", "hold_timeout_ms", "ci", "proposed"],
     "the checks file",
   );
   if (err) return err;
@@ -1912,6 +2009,12 @@ export function checksFileErrors(doc: unknown): string | null {
   ) {
     return "ruling_timeout_ms must be an integer from 1 to 60,000";
   }
+  // Spec 1.3 (§12.2): how long a held call waits for a person.
+  if (
+    "hold_timeout_ms" in doc &&
+    !(isSafeInt(doc.hold_timeout_ms) && doc.hold_timeout_ms >= 1 && doc.hold_timeout_ms <= 900_000)
+  )
+    return "hold_timeout_ms must be an integer from 1 to 900,000";
   if ("proposed" in doc) {
     err = proposedErrors(doc.proposed, v2, doc.rules);
     if (err) return err;
@@ -2042,12 +2145,18 @@ export interface AgentChecks {
     calibrating_would_block: number;
     by_exception: number;
     not_calibrated: number;
+    /** Spec 1.3: of `block`, held for a person (§12.2) and by the emergency stop (§12.3); written
+     * only when not zero. */
+    held?: number;
+    stopped?: number;
   };
   no_ruling: { ran: number; not_run: number; no_outcome: number };
   ran_after_block: number[];
   /** The seqs of outcomes whose result the client withheld from the agent (§2.8). */
   withheld: number[];
   rule_sets: { set: string; version: number | null; hash: string }[];
+  /** Spec 1.3 (§12.2): held calls and what people decided; written only when there is one. */
+  held?: { approved: number; rejected: number; undecided: number };
 }
 
 export interface CheckItem {
@@ -2058,6 +2167,8 @@ export interface CheckItem {
   decision_seq: number | null;
   /** The ruling on the record's receipt, if any. */
   ruling: unknown;
+  /** Spec 1.3 (§12.2): a person's decision on the held call, from its receipt. */
+  approval?: unknown;
 }
 
 /** The report of one agent from its records, in chain order; null when it would have no line. */
@@ -2102,6 +2213,15 @@ export function agentChecks(items: CheckItem[]): AgentChecks | null {
       if (gRuling === "allow" && has("would_block")) j.ruled.calibrating_would_block++;
       if (gRuling === "allow" && has("excepted")) j.ruled.by_exception++;
       if (has("not_calibrated")) j.ruled.not_calibrated++;
+      // Spec 1.3: held calls (§12.2) and the emergency stop (§12.3).
+      if (gRuling === "block" && g.basis === "hold") {
+        j.ruled.held = (j.ruled.held ?? 0) + 1;
+        const a = isObj(d.approval) ? d.approval : {};
+        const k = a.decision === "approve" ? "approved" : a.decision === "reject" ? "rejected" : "undecided";
+        j.held ??= { approved: 0, rejected: 0, undecided: 0 };
+        j.held[k]++;
+      }
+      if (gRuling === "block" && g.basis === "stop") j.ruled.stopped = (j.ruled.stopped ?? 0) + 1;
     }
     const oc: Json = o && isObj(o.checks) ? o.checks : {};
     const oRan = "ran" in oc ? !!oc.ran : true;
@@ -2111,7 +2231,9 @@ export function agentChecks(items: CheckItem[]): AgentChecks | null {
       else if (oRan) j.no_ruling.ran++;
       else j.no_ruling.not_run++;
     }
-    const blocked = c.result === "block" || gRuling === "block";
+    // A held call that a person approved runs on the approval (§12.2), not after a block.
+    const approved = isObj(d.approval) && d.approval.decision === "approve" && oc.ruling === "approved";
+    const blocked = c.result === "block" || (gRuling === "block" && !approved);
     if (blocked && o && oRan && !oNone) j.ran_after_block.push(d.seq);
   }
   for (const i of items) {
@@ -2150,6 +2272,8 @@ export function checksLines(agent: string, j: AgentChecks): string[] {
   if (ruled) {
     const p = [`${r.allow} allowed`];
     if (r.block) p.push(`${r.block} blocked`);
+    if (r.held) p.push(`${r.held} of them held for a person's approval`);
+    if (r.stopped) p.push(`${r.stopped} of them by the emergency stop`);
     if (r.watch_would_block) p.push(`${r.watch_would_block} Calibrating (would have blocked if On)`);
     if (r.calibrating_would_block)
       p.push(`${r.calibrating_would_block} allowed that a Calibrating rule would have blocked if On`);
@@ -2170,6 +2294,11 @@ export function checksLines(agent: string, j: AgentChecks): string[] {
     const had = tot === 1 ? "had no ruling when it was decided" : "had no ruling when they were decided";
     out.push(`${agent}: ${count(tot, "protected call", "protected calls")} ${had}: ${p.join(", ")}`);
   }
+  const h = j.held;
+  if (h)
+    out.push(
+      `${agent}: ${count(h.approved + h.rejected + h.undecided, "call", "calls")} held for a person's approval: ${h.approved} approved, ${h.rejected} rejected, ${h.undecided} not decided`,
+    );
   if (j.ran_after_block.length)
     out.push(
       `${agent}: ${count(j.ran_after_block.length, "call", "calls")} ran after a block: seq ${j.ran_after_block.join(", ")}`,
@@ -2251,4 +2380,97 @@ export function sourceWords(sources: readonly string[], version?: number | null)
   if (sources.includes("console"))
     parts.push(`from the console${version != null ? ` (rule set version ${version})` : ""}`);
   return parts.join(" and ");
+}
+
+// --- spec 1.3: approvals of held calls (§12.2) and stop records (§12.3) --------------------
+
+/** `HOLD_MS` (§9): how long a held call waits for a person. */
+export const HOLD_MS = 900_000;
+
+function byOk(b: unknown): boolean {
+  return (
+    isObj(b) &&
+    sameSet(b, ["person", "role"]) &&
+    typeof b.person === "string" &&
+    /^usr_[1-9][0-9]{0,15}$/.test(b.person) &&
+    ["owner", "admin", "developer"].includes(b.role)
+  );
+}
+
+/** Whether an approval object follows §12.2 field by field. */
+export function approvalErrors(a: unknown): string | null {
+  const keys = [
+    "v",
+    "record_hash",
+    "batch_hash",
+    "project",
+    "env",
+    "agent",
+    "tool",
+    "args_hash",
+    "decision",
+    "by",
+    "time",
+  ];
+  if (!isObj(a) || !sameSet(a, keys)) return "the approval's fields are " + [...keys].sort(byCodePoint).join(", ");
+  if (a.v !== 1) return "the approval's v must be 1";
+  if (!["record_hash", "batch_hash", "args_hash"].every((k) => isHex64(a[k])))
+    return "the approval's record_hash, batch_hash and args_hash are 64 lowercase hex";
+  if (typeof a.project !== "string" || !PROJECT_RE.test(a.project) || (a.env !== "test" && a.env !== "live"))
+    return "the approval names a project and an env (test or live)";
+  if (
+    typeof a.agent !== "string" ||
+    !AGENT_RE.test(a.agent) ||
+    typeof a.tool !== "string" ||
+    cpLen(a.tool) < 1 ||
+    cpLen(a.tool) > 128
+  )
+    return "the approval names an agent and a tool";
+  if (a.decision !== "approve" && a.decision !== "reject") return "the approval's decision is approve or reject";
+  if (!byOk(a.by)) return "the approval's by is {person: usr_<id>, role: owner, admin or developer}";
+  if (!validTime(a.time)) return "the approval's time is a protocol time";
+  return null;
+}
+
+/** Whether an identity statement follows §12.5 field by field: `{user_id, email, project, issued_at}`. */
+export function identityErrors(st: unknown): string | null {
+  const keys = ["user_id", "email", "project", "issued_at"];
+  if (!isObj(st) || !sameSet(st, keys))
+    return "the identity statement's fields are " + [...keys].sort(byCodePoint).join(", ");
+  if (typeof st.user_id !== "string" || !/^usr_[1-9][0-9]{0,15}$/.test(st.user_id))
+    return "the identity statement's user_id is usr_ and a decimal number";
+  const e = st.email;
+  const n = typeof e === "string" ? [...e].length : 0;
+  if (
+    typeof e !== "string" ||
+    n < 3 ||
+    n > 254 ||
+    e.split("@").length !== 2 ||
+    e.startsWith("@") ||
+    e.endsWith("@") ||
+    [...e].some((c) => c === " " || /\p{Cc}/u.test(c))
+  )
+    return "the identity statement's email is an email address";
+  if (typeof st.project !== "string" || !PROJECT_RE.test(st.project)) return "the identity statement names a project";
+  if (!validTime(st.issued_at)) return "the identity statement's issued_at is a protocol time";
+  return null;
+}
+
+/** Whether a stop record follows §12.3 field by field. */
+export function stopErrors(st: unknown): string | null {
+  const keys = ["v", "project", "env", "seq", "prev", "agent", "stop", "by", "time"];
+  if (!isObj(st) || !sameSet(st, keys)) return "the stop record's fields are " + [...keys].sort(byCodePoint).join(", ");
+  if (st.v !== 1) return "the stop record's v must be 1";
+  if (typeof st.project !== "string" || !PROJECT_RE.test(st.project) || (st.env !== "test" && st.env !== "live"))
+    return "the stop record names a project and an env (test or live)";
+  if (!isSafeInt(st.seq) || st.seq < 1) return "the stop record's seq is 1 or more";
+  if (!((st.seq === 1 && st.prev === null) || (st.seq > 1 && isHex64(st.prev))))
+    return "the stop record's prev is the stop_hash of seq - 1, null exactly when seq is 1";
+  if (!(st.agent === null || (typeof st.agent === "string" && AGENT_RE.test(st.agent))))
+    return "the stop record's agent is null (the project) or an agent name";
+  if (typeof st.stop !== "boolean") return "the stop record's stop is true or false";
+  if (!byOk(st.by)) return "the stop record's by is {person: usr_<id>, role: owner, admin or developer}";
+  if (st.stop === false && !["owner", "admin"].includes(st.by.role)) return "only an admin or owner lifts a stop";
+  if (!validTime(st.time)) return "the stop record's time is a protocol time";
+  return null;
 }

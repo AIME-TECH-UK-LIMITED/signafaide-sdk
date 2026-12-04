@@ -83,7 +83,7 @@ describe("the claim step", () => {
 
     [code, out] = await cli("init"); // again: the key is there
     expect(out.split("\n").slice(-3)).toEqual([
-      expect.stringMatching(/^key found \(sfa_test_0000\.\.\.\); claim the sandbox at http/),
+      expect.stringMatching(/^key found \(sfa_test_\.\.\.\); claim the sandbox at http/),
       WHY,
       left(30, at),
     ]);
@@ -180,7 +180,7 @@ describe("the claim step", () => {
       days_left: null,
     });
     expect((await cli("init"))[1]).toBe(
-      "key found (sfa_test_0000...); claim: done (this sandbox belongs to an organisation now)",
+      "key found (sfa_test_...); claim: done (this sandbox belongs to an organisation now)",
     );
     expect(await mcp("signafaide_claim_link")).toBe("claim: done (this sandbox belongs to an organisation now)");
     expect(await mcp("signafaide_status")).not.toMatch(/days? left|deleted on/);

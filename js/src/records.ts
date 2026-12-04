@@ -65,9 +65,9 @@ const RECEIPT_FIELDS = [
   "head_sig",
 ];
 /** A receipt's optional fields: the witness's ruling on a strict decision (§3.4, §3.5). */
-const RECEIPT_OPTIONAL = ["ruling", "ruling_sig", "ruling_error"];
+const RECEIPT_OPTIONAL = ["ruling", "ruling_sig", "ruling_error", "approval", "approval_sig"];
 /** A signed record's optional fields besides `receipt`: the content (§2.3) and the values a strict call disclosed (§2.3, §10.4). */
-const RECORD_OPTIONAL = ["content", "salt", "disclosed", "disclosed_salt"];
+const RECORD_OPTIONAL = ["content", "salt", "disclosed", "disclosed_salt", "args_hash"];
 const BATCH_FIELDS = ["v", "project", "env", "seq", "prev", "root", "size", "server_time", "drand"];
 const HEAD_FIELDS = ["project", "env", "agent", "seq", "record_hash", "server_time"];
 const DRAND_FIELDS = ["chain", "round", "randomness", "signature"];
@@ -101,6 +101,8 @@ export interface SignedRecord {
   /** The values a strict call disclosed to the witness, by JSON Pointer, and their own salt (§2.3, §10.4). */
   disclosed?: Record<string, unknown>;
   disclosed_salt?: string;
+  /** Spec 1.3 (§12.1): the salted hash of a strict call's arguments, sent beside the record. */
+  args_hash?: string;
   receipt?: Receipt;
 }
 
@@ -293,6 +295,8 @@ export function recordErrors(rec: unknown): string[] {
   if (extra.length) errs.push("unknown record field " + extra.join(", "));
   if ("disclosed_salt" in r && (typeof r.disclosed_salt !== "string" || !SALT_RE.test(r.disclosed_salt)))
     errs.push("disclosed_salt must be 32 lowercase hex");
+  if ("args_hash" in r && (typeof r.args_hash !== "string" || !/^[0-9a-f]{64}$/.test(r.args_hash)))
+    errs.push("args_hash must be 64 lowercase hex");
   if (typeof r.key_id !== "string" || !KEY_ID_RE.test(r.key_id)) errs.push("key_id must be 16 lowercase hex");
   if (!sigShapeOk(r.sig))
     errs.push("sig must be a base64url Ed25519 signature, or one and a base64url ML-DSA-65 signature joined by '.'");
@@ -320,6 +324,8 @@ export interface RecordFields {
   /** The values a strict call discloses to the witness and their own salt (§2.3). */
   disclosed?: Record<string, unknown>;
   disclosedSalt?: string;
+  /** Spec 1.3 (§12.1): the salted hash of a strict call's arguments, sent beside the record. */
+  argsHash?: string;
 }
 
 /** Build and sign `{envelope, key_id, sig, content, salt}`: the content hash is salted (SPEC
@@ -348,15 +354,23 @@ export function makeRecord(key: SigningKey, f: RecordFields): SignedRecord {
     { envelope, key_id: key.keyId, sig: key.sign("record", hashJson(envelope)), content: f.content, salt },
     f.disclosed,
     f.disclosedSalt,
+    f.argsHash,
   );
 }
 
 /** `rec` with the values its strict call disclosed and their own salt (§2.3), when any. */
-export function withDisclosed(rec: SignedRecord, disclosed?: Record<string, unknown>, salt?: string): SignedRecord {
+export function withDisclosed(
+  rec: SignedRecord,
+  disclosed?: Record<string, unknown>,
+  salt?: string,
+  argsHash?: string,
+): SignedRecord {
   if (disclosed !== undefined && salt !== undefined) {
     rec.disclosed = disclosed;
     rec.disclosed_salt = salt;
   }
+  // Spec 1.3 (§12.1): asks the witness for a check receipt.
+  if (argsHash !== undefined) rec.args_hash = argsHash;
   return rec;
 }
 
@@ -410,7 +424,7 @@ export function wireRecord(rec: SignedRecord, storeContent: boolean): SignedReco
     if (rec.salt !== undefined) out.salt = rec.salt;
   }
   // The values a strict call disclosed to the witness go with it, whatever the content mode (§2.3, §10.4).
-  return withDisclosed(out, rec.disclosed, rec.disclosed_salt);
+  return withDisclosed(out, rec.disclosed, rec.disclosed_salt, rec.args_hash);
 }
 
 /** A draft (§8) for a chain whose project is not known yet (no API key, or the key's project
@@ -447,7 +461,7 @@ export function makeDraft(
     salt,
     store_content: storeContent,
   };
-  return withDisclosed(draft, f.disclosed, f.disclosedSalt);
+  return withDisclosed(draft, f.disclosed, f.disclosedSalt, f.argsHash);
 }
 
 /** Schema problems with a draft line (§8); empty when valid. */
@@ -510,6 +524,7 @@ export function signDraft(
     checks: d.checks,
     disclosed: draft.disclosed,
     disclosedSalt: draft.disclosed_salt,
+    argsHash: draft.args_hash,
   });
 }
 

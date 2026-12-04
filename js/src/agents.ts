@@ -19,6 +19,7 @@ import * as path from "node:path";
 import { NOTE, SECTION_END, SECTION_START, claudeSkill, cursorRule, instructionsSection } from "./skill.js";
 import { detectAgent } from "./telemetry.js";
 import { VERSION } from "./version.js";
+import { trimTrailingSlashes } from "./slashes.js";
 
 export const SERVER = "signafaide";
 export const COMMAND = "npx";
@@ -419,7 +420,7 @@ export function witnessUrl(raw: string | undefined): string | undefined {
   if ((u.protocol !== "https:" && u.protocol !== "http:") || u.username || u.password || u.search || u.hash) {
     throw new Error(`--url ${raw} must be an http(s) base URL without credentials, query or fragment`);
   }
-  return u.toString().replace(/\/+$/, "");
+  return trimTrailingSlashes(u.toString());
 }
 const ALIASES: Record<string, string> = {
   claude: "claude-code",

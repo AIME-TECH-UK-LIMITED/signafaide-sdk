@@ -2,6 +2,7 @@
 
 import { HEADER, clientHeader } from "./telemetry.js";
 import { VERSION } from "./version.js";
+import { trimTrailingSlashes } from "./slashes.js";
 
 /** The hosted witness. Configurable with SIGNAFAIDE_URL (a self-hosted witness, or a local dev
  * server such as http://127.0.0.1:7474); a release test fails if this is ever a loopback address. */
@@ -14,7 +15,7 @@ export const HOSTED_CONSOLE = "https://signafaide.co.uk";
 /** A witness URL as the SDK uses it: trimmed, without a trailing slash, and the hosted console's
  * origin read as the hosted witness (`DEFAULT_URL`), so either address names the same witness. */
 export function witnessUrl(u: string): string {
-  const t = u.trim().replace(/\/+$/, "");
+  const t = trimTrailingSlashes(u.trim());
   const l = t.toLowerCase();
   return l === HOSTED_CONSOLE || l === DEFAULT_URL ? DEFAULT_URL : t;
 }
@@ -108,6 +109,15 @@ export function blockedByNetwork(e: unknown): boolean {
  * `code` is the service error code (`chain_conflict`, `invalid_key`...), or
  * `network` when the service could not be reached.
  */
+/** Witnesses (by URL) that refused `args_hash`: they predate spec 1.3 (§12.1). */
+const PRE_1_3 = new Set<string>();
+
+function withoutArgsHash(r: unknown): unknown {
+  if (!r || typeof r !== "object" || !("args_hash" in r)) return r;
+  const { args_hash: _drop, ...rest } = r as Record<string, unknown>;
+  return rest;
+}
+
 export class SignafaideError extends Error {
   readonly code: string;
   readonly status: number;
@@ -154,7 +164,7 @@ export class Client {
     clientId?: string,
     opts: { transport?: Transport; signal?: AbortSignal; timeoutLabel?: string } = {},
   ) {
-    this.url = url.replace(/\/+$/, "");
+    this.url = trimTrailingSlashes(url);
     // The coding agent is detected only at set-up time (init, agent setup), never per request.
     this.clientId = clientId ?? clientHeader({});
     this.transport = opts.transport ?? fetchTransport;
@@ -265,8 +275,24 @@ export class Client {
     return this.request("GET", "/v1/project");
   }
 
-  submit(records: unknown[]): Promise<{ receipts: any[]; heads: any[] }> {
-    return this.request("POST", "/v1/records", { body: { records } });
+  /** `POST /v1/records`. A witness before spec 1.3 refuses `args_hash` (an unknown field of its
+   * record schema): the records go again without it, and this process stops sending it there.
+   * Strict calls then still get their ruling, but no check receipt (§12.1). */
+  async submit(records: unknown[]): Promise<{ receipts: any[]; heads: any[] }> {
+    const without = () => records.map((r) => withoutArgsHash(r));
+    if (PRE_1_3.has(this.url)) return this.request("POST", "/v1/records", { body: { records: without() } });
+    try {
+      return await this.request("POST", "/v1/records", { body: { records } });
+    } catch (e) {
+      const sent = records.some((r) => !!r && typeof r === "object" && "args_hash" in r);
+      if (!(e instanceof SignafaideError && e.code === "invalid_record" && e.message.includes("args_hash") && sent))
+        throw e;
+      PRE_1_3.add(this.url);
+      console.warn(
+        `signafaide: the witness at ${this.url} predates spec 1.3 (SDK 0.7.0): strict calls get their ruling there, but no check receipt, so a tool that requires one refuses them. Update the witness.`,
+      );
+      return this.request("POST", "/v1/records", { body: { records: without() } });
+    }
   }
 
   head(agent: string): Promise<any> {
@@ -278,9 +304,12 @@ export class Client {
     return this.request("GET", `/v1/records/${encodeURIComponent(recordHash)}`);
   }
 
-  /** A verification pack (§7) of the whole project, or of one agent. */
-  export(agent?: string, from?: string, to?: string): Promise<any> {
-    return this.request("GET", "/v1/export", { query: { agent, from, to } });
+  /** A verification pack (§7) of the whole project, or of one agent; with `identities`, the
+   * signed identity statements of the people it names (spec 1.3, §12.5). */
+  export(agent?: string, from?: string, to?: string, identities = false): Promise<any> {
+    return this.request("GET", "/v1/export", {
+      query: { agent, from, to, identities: identities ? "true" : undefined },
+    });
   }
 
   usage(): Promise<{ period: string; used: number; quota: number | null; plan?: string }> {

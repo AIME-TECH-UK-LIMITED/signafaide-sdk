@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import socket
 import urllib.error
 import urllib.parse
@@ -90,6 +91,14 @@ def blocked_by_network(url: str, reason: BaseException) -> bool:
         or "nodename nor servname" in text
         or "getaddrinfo failed" in text
     )
+
+
+#: Witnesses (by URL) that refused ``args_hash``: they predate spec 1.3 (§12.1).
+_PRE_1_3: set = set()
+
+
+def _without_args_hash(rec: dict) -> dict:
+    return {k: v for k, v in rec.items() if k != "args_hash"}
 
 
 class SignafaideError(Exception):
@@ -237,7 +246,23 @@ class Client:
         return self.request("GET", "/v1/project")
 
     def submit(self, records: list) -> dict:
-        return self.request("POST", "/v1/records", {"records": records})
+        """``POST /v1/records``. A witness before spec 1.3 refuses ``args_hash`` (an unknown field
+        of its record schema): the records go again without it, and this process stops sending it
+        there. Strict calls then still get their ruling, but no check receipt (§12.1)."""
+        if self.url in _PRE_1_3:
+            return self.request("POST", "/v1/records", {"records": [_without_args_hash(r) for r in records]})
+        try:
+            return self.request("POST", "/v1/records", {"records": records})
+        except SignafaideError as e:
+            if not (e.code == "invalid_record" and "args_hash" in str(e) and any("args_hash" in r for r in records)):
+                raise
+            _PRE_1_3.add(self.url)
+            logging.getLogger("signafaide").warning(
+                "signafaide: the witness at %s predates spec 1.3 (SDK 0.7.0): strict calls get their ruling there, but "
+                "no check receipt, so a tool that requires one refuses them. Update the witness.",
+                self.url,
+            )
+            return self.request("POST", "/v1/records", {"records": [_without_args_hash(r) for r in records]})
 
     def head(self, agent: str) -> dict:
         return self.request("GET", f"/v1/heads/{urllib.parse.quote(agent)}")
@@ -246,9 +271,17 @@ class Client:
         """``{record, receipt, anchor}`` of one record of the key's project."""
         return self.request("GET", f"/v1/records/{urllib.parse.quote(record_hash)}")
 
-    def export(self, agent: Optional[str] = None, from_: Optional[str] = None, to: Optional[str] = None) -> dict:
-        """A verification pack (§7) of the whole project, or of one agent."""
-        return self.request("GET", "/v1/export", query={"agent": agent, "from": from_, "to": to})
+    def export(
+        self,
+        agent: Optional[str] = None,
+        from_: Optional[str] = None,
+        to: Optional[str] = None,
+        identities: bool = False,
+    ) -> dict:
+        """A verification pack (§7) of the whole project, or of one agent; with *identities*, the
+        signed identity statements of the people it names (spec 1.3, §12.5)."""
+        q = {"agent": agent, "from": from_, "to": to, "identities": "true" if identities else None}
+        return self.request("GET", "/v1/export", query=q)
 
     def usage(self) -> dict:
         return self.request("GET", "/v1/usage")

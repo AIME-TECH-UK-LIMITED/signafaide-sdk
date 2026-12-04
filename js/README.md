@@ -206,6 +206,18 @@ declareTools(Object.keys(tools), { agent: "payout-bot" });
 
 Older code wrote `record(fn, { strict: true })`: it still works, and asks the witness as `protect(fn)` does. The decision is shipped first, and the function runs only after the witness has returned its receipt and ruling. If the service can't be reached or refuses the record, or there is no API key (`no_key`), the call rejects and the function does not run. Agent frameworks often turn a tool's error into a failed tool call and print nothing, so the first time a protected tool is refused in a process the SDK writes one warning line to stderr with the tool's name and the fix.
 
+## Check receipts: the tool checks too
+
+When the witness allows a protected call it signs a check receipt for that agent, tool and exact arguments, valid 5 minutes, usable once. Wrap the tool function with `requireReceipt`, inside `protect`, and the tool itself refuses a call that skipped the check or changed an argument after it:
+
+```ts
+import { protect, requireReceipt } from "signafaide";
+
+const approvePayout = protect(requireReceipt(async (p: { amount: number; payee: string }) => { /* ... */ }));
+```
+
+A refused call throws `ReceiptRefused` (`code` `receipt_refused`, `reason` such as `missing`, `other_project` or `other_arguments`). Receipts need strict mode with the witness reachable; a strict call under `fail: open` that got no ruling has none. The tool side refuses a receipt for another project or env: it uses the project the SDK on that machine learned for its API key, or the `project` and `env` you give (`requireReceipt(fn, { project, env })`). A receipt is used once per machine: behind a load balancer, share `usedDir` between the machines or make the call idempotent. In an MCP server, `receiptGuard("approve_payout", handler)` reads the receipt from the request's `_meta`; the gateway adds it to every protected call it forwards. A rule whose action is `hold` makes a protected call wait up to 15 minutes for a person to approve it in the console; the console's emergency stop blocks every protected tool. See https://signafaide.co.uk/docs/receipts and https://signafaide.co.uk/docs/approvals-and-stop.
+
 ## Calls with uncertain outcomes
 
 A payment or email tool can be called, time out, and leave you not knowing whether it acted. Give the tool `idempotency` and each call records its idempotency key and its state (spec §2.9):
@@ -339,7 +351,7 @@ The chain is verified first; then each recorded decision with a co-signed outcom
 | `signafaide verify [pack.json] [--keys ...] [--agent-keys ...] [--head ...] [--offline] [--fail-on-pending-send] [--json]` | verifies; exit 0 PASS, 1 FAIL or BLOCKED, 2 unreadable input |
 | `signafaide keys export [-o agent-keys.json]` / `signafaide keys rotate [--agent X] [--env test\|live]` | the agent-key file for auditors / a new key for an agent |
 | `signafaide keys create [--agent X] [--env test\|live] [--print]` | a new key, registered with the witness, for a secret store; writes no record (`--print`: prints the key file and saves nothing here) |
-| `signafaide export [--agent X] [--from T] [--to T] [-o pack.json]` | downloads a verification pack of the whole project (every agent); `--agent` narrows it to one |
+| `signafaide export [--agent X] [--from T] [--to T] [--identities] [-o pack.json]` | downloads a verification pack of the whole project (every agent); `--agent` narrows it to one; `--identities` adds the signed emails of the people who approved held calls or switched the emergency stop |
 | `signafaide replay [--agent X] [--from T] [--to T] [--record H] [--html out.html] [--json]` | the verified timeline from the local chain; exit 1 on FAIL |
 | `signafaide compare --module file.mjs:fn [--agent X] [--name N] [--from T] [--to T] [--limit N] [--upload [--values]]` | re-runs recorded decisions with a candidate and compares; `--values` sends the values too (stored-content decisions only) |
 | `signafaide claim` | prints the claim link again, what claiming gives and how many days an unclaimed sandbox has left |
@@ -372,7 +384,7 @@ The MCP tools: `signafaide_setup` (a preview that changes, creates and sends not
 Every request carries one header:
 
 ```
-X-Signafaide-Client: signafaide-js/0.6.0 (node 22.22.0; adapter=vercel-ai; agent=cursor; via=sdk)
+X-Signafaide-Client: signafaide-js/0.7.0 (node 22.22.0; adapter=vercel-ai; agent=cursor; via=sdk)
 ```
 
 It holds the SDK and its version, the JavaScript runtime and its version, and the framework adapter in use (`langchain`, `openai-agents`, `vercel-ai`, `otel` for the OpenTelemetry processor, or `none`). It also holds the coding agent that set the project up (`claude-code`, `codex`, `cursor`, `gemini-cli`, `copilot`, `windsurf` or `unknown`) and how the call was made (`sdk`, `cli` or `mcp`). The agent is found from that tool's environment variables when the project is set up (`signafaide init`, `signafaide agent setup`) and kept in `.signafaide/config.json`; it is never guessed per process, so a program started from a terminal inside a coding agent is not labelled as that agent. `signafaide verify` and `signafaide export` also send `POST /v1/events {"name": "verify"}` (or `"export"`) when there is an API key. If that fails, the command is not affected. With no API key nothing at all is sent.

@@ -31,6 +31,8 @@ const TYPES: [&str; 7] = ["string", "number", "integer", "boolean", "null", "obj
 pub enum Action {
     Allow,
     Block,
+    /// Spec 1.3 (§12.2): a rule's action only (never a default): the call waits for a person.
+    Hold,
 }
 
 impl Action {
@@ -38,14 +40,33 @@ impl Action {
         match self {
             Action::Allow => "allow",
             Action::Block => "block",
+            Action::Hold => "hold",
         }
     }
 
+    /// A default (§10.1): `allow` or `block`.
     fn parse(v: &Value) -> Option<Action> {
         match v.as_str()? {
             "allow" => Some(Action::Allow),
             "block" => Some(Action::Block),
             _ => None,
+        }
+    }
+
+    /// A rule's action: `allow`, `block` or (1.3) `hold`.
+    fn parse_rule(v: &Value) -> Option<Action> {
+        match v.as_str()? {
+            "hold" => Some(Action::Hold),
+            _ => Action::parse(v),
+        }
+    }
+
+    /// The action as a client's entry writes it (§12.2): a hold is the witness's only, so a
+    /// client writes it as `block`.
+    pub fn client_word(self) -> &'static str {
+        match self {
+            Action::Hold => "block",
+            a => a.as_str(),
         }
     }
 }
@@ -246,9 +267,35 @@ pub struct RuleSet {
     /// `protect` (§10.1, SDK 0.5.2): the tools a person protected from the console, each with its
     /// fail mode (`open` or `closed`); empty when the document has none.
     pub protect: BTreeMap<String, &'static str>,
+    /// `stop` (§12.3, spec 1.3): whether the project's emergency stop is on, and the agents whose
+    /// stop is on; `(false, empty)` when the document has none.
+    pub stop_project: bool,
+    pub stop_agents: BTreeSet<String>,
+    /// `reviewed` (§12.4, spec 1.3): the tool definitions a person reviewed, as
+    /// `(description, schema)` fingerprints; empty when the document has none.
+    pub reviewed: BTreeMap<String, (String, String)>,
 }
 
 impl RuleSet {
+    /// Whether the emergency stop covers `agent` (§12.3), and how: `project`, `agent`, both.
+    pub fn stop_codes(&self, agent: &str) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.stop_project {
+            out.push("project");
+        }
+        if self.stop_agents.contains(agent) {
+            out.push("agent");
+        }
+        out
+    }
+
+    /// Whether a person reviewed this exact definition of `tool` (§12.4).
+    pub fn reviewed_def(&self, tool: &str, description: &str, schema: &str) -> bool {
+        self.reviewed
+            .get(tool)
+            .is_some_and(|(d, s)| d == description && s == schema)
+    }
+
     /// The fail mode the rule set gives `tool` (`fail`, else `protect`), when it names it.
     pub fn fail_of(&self, tool: &str) -> Option<&'static str> {
         self.fail.get(tool).copied().or_else(|| self.protect.get(tool).copied())
@@ -259,6 +306,38 @@ impl RuleSet {
         self.fingerprint_exceptions
             .contains(&(kind.to_string(), fingerprint.to_string()))
     }
+}
+
+/// `stop` (§12.3): `{"project": bool, "agents": [names]}`, agents in code point order, each once,
+/// at most 1,000; absent when nothing is stopped, never `{"project": false, "agents": []}`.
+fn parse_stop(v: Option<&Value>) -> Result<(bool, BTreeSet<String>), String> {
+    let Some(v) = v else {
+        return Ok((false, BTreeSet::new()));
+    };
+    let o = v.as_object().ok_or("stop must be {project, agents}")?;
+    exact(o, &["project", "agents"], &[], "stop")?;
+    let project = o["project"].as_bool().ok_or("stop.project must be true or false")?;
+    let list = o["agents"]
+        .as_array()
+        .filter(|a| a.len() <= 1000)
+        .ok_or("stop.agents must be a list of at most 1,000 agent names")?;
+    let mut agents = BTreeSet::new();
+    let mut last: Option<&str> = None;
+    for a in list {
+        let name = a
+            .as_str()
+            .filter(|n| valid_agent_name(n))
+            .ok_or("stop.agents holds agent names")?;
+        if last.is_some_and(|l| l >= name) {
+            return Err("stop.agents is in code point order, each agent once".into());
+        }
+        last = Some(name);
+        agents.insert(name.to_string());
+    }
+    if !project && agents.is_empty() {
+        return Err("stop is left out when nothing is stopped".into());
+    }
+    Ok((project, agents))
 }
 
 pub(crate) fn exact(o: &Map<String, Value>, keys: &[&str], optional: &[&str], what: &str) -> Result<(), String> {
@@ -312,7 +391,12 @@ impl RuleSet {
     /// Parse and validate a whole document (§10.1). The message names the first problem.
     pub fn parse(doc: &Value) -> Result<RuleSet, String> {
         let o = doc.as_object().ok_or("a rule set is a JSON object")?;
-        exact(o, &TOP_KEYS, &["fingerprint_exceptions", "protect"], "the rule set")?;
+        exact(
+            o,
+            &TOP_KEYS,
+            &["fingerprint_exceptions", "protect", "stop", "reviewed"],
+            "the rule set",
+        )?;
         let text = jcs::canonicalize(doc).map_err(|e| format!("the rule set is not canonical JSON: {e}"))?;
         if text.len() > MAX_DOCUMENT_BYTES {
             return Err(format!(
@@ -449,6 +533,28 @@ impl RuleSet {
                 }
             }
         }
+        let (stop_project, stop_agents) = parse_stop(o.get("stop"))?;
+        let mut reviewed = BTreeMap::new();
+        if let Some(r) = o.get("reviewed") {
+            let r = r
+                .as_object()
+                .filter(|r| (1..=10_000).contains(&r.len()))
+                .ok_or("reviewed must be an object of 1 to 10,000 tools (left out when none)")?;
+            for (name, e) in r {
+                let e = e
+                    .as_object()
+                    .ok_or("reviewed maps declared tool names to {description, schema}")?;
+                exact(e, &["description", "schema"], &[], "a reviewed entry")?;
+                if !declared_name(&Value::String(name.clone()))
+                    || !is_hex64(&e["description"])
+                    || !is_hex64(&e["schema"])
+                {
+                    return Err("reviewed maps declared tool names to {description, schema} fingerprints".into());
+                }
+                let fp = |k: &str| e[k].as_str().unwrap_or_default().to_string();
+                reviewed.insert(name.clone(), (fp("description"), fp("schema")));
+            }
+        }
         let rules = parse_rules(&o["rules"], Some(version))?;
         if mode == Mode::Watch {
             if let Some(r) = rules.iter().find(|r| r.state == Some(State::On)) {
@@ -467,6 +573,9 @@ impl RuleSet {
             fail,
             fingerprint_exceptions,
             protect,
+            stop_project,
+            stop_agents,
+            reviewed,
         })
     }
 
@@ -484,6 +593,12 @@ impl RuleSet {
                 r.id
             ));
         }
+        if let Some(r) = rules.iter().find(|r| r.action == Action::Hold) {
+            return Err(format!(
+                "rule '{}': local rules may not hold a call: only the witness holds a call for a person's approval",
+                r.id
+            ));
+        }
         Ok(RuleSet {
             project: String::new(),
             env: String::new(),
@@ -496,6 +611,9 @@ impl RuleSet {
             fail: BTreeMap::new(),
             fingerprint_exceptions: BTreeSet::new(),
             protect: BTreeMap::new(),
+            stop_project: false,
+            stop_agents: BTreeSet::new(),
+            reviewed: BTreeMap::new(),
         })
     }
 
@@ -585,7 +703,7 @@ fn parse_rule(r: &Value, version: Option<i64>) -> Result<Rule, String> {
     if o["about"].as_str().is_none_or(|a| a.chars().count() > 200) {
         return Err(at("about is text of at most 200 characters"));
     }
-    let action = Action::parse(&o["action"]).ok_or_else(|| at("action must be allow or block"))?;
+    let action = Action::parse_rule(&o["action"]).ok_or_else(|| at("action must be allow, block or hold"))?;
     let names = |k: &str, ok: fn(&Value) -> bool| -> Result<Option<Vec<String>>, String> {
         match &o[k] {
             Value::Null => Ok(None),
@@ -608,8 +726,8 @@ fn parse_rule(r: &Value, version: Option<i64>) -> Result<Rule, String> {
     let limit = match o.get("limit") {
         None => None,
         Some(l) => {
-            if action != Action::Block {
-                return Err(at("limit is allowed only on a block rule"));
+            if action == Action::Allow {
+                return Err(at("limit is allowed only on a block or hold rule"));
             }
             let l = l.as_object().ok_or_else(|| at("limit is {calls, seconds, per}"))?;
             exact(l, &["calls", "seconds", "per"], &[], &at("limit"))?;
@@ -638,8 +756,8 @@ fn parse_rule(r: &Value, version: Option<i64>) -> Result<Rule, String> {
     };
     let mut exceptions = Vec::new();
     if let Some(xs) = o.get("exceptions") {
-        if action != Action::Block {
-            return Err(at("exceptions are allowed only on a block rule"));
+        if action == Action::Allow {
+            return Err(at("exceptions are allowed only on a block or hold rule"));
         }
         let xs = xs
             .as_array()
@@ -807,6 +925,8 @@ pub fn condition(c: &Condition, field: Option<&Value>) -> Holds {
 pub enum Basis {
     Error,
     Rule,
+    /// Spec 1.3 (§12.2): a matching `hold` rule.
+    Hold,
     Default,
 }
 
@@ -815,6 +935,7 @@ impl Basis {
         match self {
             Basis::Error => "error",
             Basis::Rule => "rule",
+            Basis::Hold => "hold",
             Basis::Default => "default",
         }
     }
@@ -855,7 +976,7 @@ pub fn evaluate<E>(
     mut count: Option<Count<'_, E>>,
 ) -> Result<Evaluation, E> {
     let avail = |p: &str| available.is_none_or(|a| a(p));
-    let (mut errors, mut blocks, mut allows) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut errors, mut blocks, mut holds, mut allows) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut would_block, mut not_calibrated, mut excepted) = (Vec::new(), Vec::new(), Vec::new());
     for r in rs.rules.iter().filter(|r| r.applies(agent, tool)) {
         if r.limit.is_some() && count.is_none() {
@@ -899,8 +1020,10 @@ pub fn evaluate<E>(
         }
         match (part, r.action) {
             (true, Action::Block) => blocks.push(r.id.clone()),
+            (true, Action::Hold) => holds.push(r.id.clone()),
             (true, Action::Allow) => allows.push(r.id.clone()),
-            (false, Action::Block) => would_block.push(r.id.clone()),
+            // A Calibrating hold rule would have stopped the call until a person approved (§12.2).
+            (false, Action::Block | Action::Hold) => would_block.push(r.id.clone()),
             (false, Action::Allow) => {}
         }
     }
@@ -912,6 +1035,8 @@ pub fn evaluate<E>(
         (Action::Block, Basis::Error, take(errors))
     } else if !blocks.is_empty() {
         (Action::Block, Basis::Rule, take(blocks))
+    } else if !holds.is_empty() {
+        (Action::Hold, Basis::Hold, take(holds))
     } else if !allows.is_empty() {
         (Action::Allow, Basis::Rule, take(allows))
     } else {
@@ -968,7 +1093,7 @@ pub fn client_entry(rs: &RuleSet, mode: Mode, set: &str, agent: &str, tool: &str
     let e = evaluate::<()>(rs, agent, tool, &field, None, None).expect("a client evaluation never counts");
     let mut m = Map::new();
     m.insert("check".into(), Value::from("rule"));
-    m.extend(apply_mode(e.result.as_str(), mode));
+    m.extend(apply_mode(e.result.client_word(), mode));
     m.insert("mode".into(), Value::from(mode.as_str()));
     m.insert("set".into(), Value::from(set));
     m.insert("matched".into(), Value::from(e.matched));

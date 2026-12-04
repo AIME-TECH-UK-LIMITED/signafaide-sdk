@@ -158,6 +158,31 @@ pub fn decide<E>(
     };
     let rs = h.rule_set;
     let v = rs.version;
+    // Spec 1.3 (§12.3): an emergency stop blocks first, in watch mode too.
+    let stopped = rs.stop_codes(agent);
+    if !stopped.is_empty() {
+        let whom = if stopped.contains(&"agent") {
+            format!("agent {agent}")
+        } else {
+            "this project".to_string()
+        };
+        return Ok(Decided {
+            ruling: Action::Block,
+            mode: rs.mode,
+            enforce_ruling: (rs.mode == Mode::Watch).then_some(Action::Block),
+            basis: "stop",
+            matched: vec![],
+            missing: vec![],
+            rules: json!({"set": rs.set, "version": v, "hash": h.rules_hash}),
+            fingerprints: fingerprint_seq,
+            reason: sentence(format!(
+                "Blocked: the emergency stop is on for {whom} (rule set version {v}); an admin lifts it in the console."
+            )),
+            would_block: vec![],
+            not_calibrated: vec![],
+            excepted: vec![],
+        });
+    }
     let client_version = checks["rules"]
         .as_array()
         .into_iter()
@@ -229,6 +254,11 @@ pub fn decide<E>(
                     format!("{} of rule set version {v} matched", rule_list(&e.matched)),
                     "change the rule in the console to allow such calls",
                 ),
+                // Spec 1.3 (§12.2): the call waits for a person's approval in the console.
+                (Basis::Hold, _) => (
+                    format!("{} of rule set version {v} holds the call", rule_list(&e.matched)),
+                    "it waits for a person's approval in the console",
+                ),
                 (_, Action::Allow) if !e.excepted.is_empty() => (
                     format!(
                         "Allowed by an exception to {} of rule set version {v}.",
@@ -240,7 +270,7 @@ pub fn decide<E>(
                     format!("Allowed by {} of rule set version {v}.", rule_list(&e.matched)),
                     "",
                 ),
-                (Basis::Default, Action::Block) => (
+                (Basis::Default, Action::Block | Action::Hold) => (
                     format!("no rule of rule set version {v} allows the call, and its default is block"),
                     "add an allow rule in the console",
                 ),
@@ -248,12 +278,20 @@ pub fn decide<E>(
                     format!("Allowed: no rule of rule set version {v} matched, and its default is allow."),
                     "",
                 ),
+                (Basis::Rule, Action::Hold) => unreachable!("a hold has basis hold"),
             };
-            let out = (e.result, e.basis.as_str(), e.matched.clone(), cause, fix);
+            // A hold is ruled block with basis hold (§12.2): the call does not run on this ruling.
+            let result = if e.result == Action::Hold {
+                Action::Block
+            } else {
+                e.result
+            };
+            let out = (result, e.basis.as_str(), e.matched.clone(), cause, fix);
             calib = Some(e);
             out
         };
     let (ruling, enforce_ruling, mut reason) = match (rs.mode, result) {
+        (Mode::Enforce, Action::Block) if basis == "hold" => (Action::Block, None, format!("Held: {cause}; {fix}.")),
         (Mode::Enforce, Action::Block) => (Action::Block, None, format!("Blocked: {cause}; {fix}.")),
         (Mode::Enforce, Action::Allow) => (Action::Allow, None, cause),
         (Mode::Watch, Action::Block) => (
@@ -262,6 +300,7 @@ pub fn decide<E>(
             format!("Allowed because the rule set is Calibrating; On would block the call: {cause}."),
         ),
         (Mode::Watch, Action::Allow) => (Action::Allow, Some(Action::Allow), cause),
+        (_, Action::Hold) => unreachable!("a hold is ruled block"),
     };
     let (would_block, not_calibrated, excepted) = calib
         .map(|e| (e.would_block, e.not_calibrated, e.excepted))
@@ -291,7 +330,14 @@ pub fn decide<E>(
 }
 
 /// The bases that always block in enforce mode (§3.5).
-const BLOCKING_BASES: [&str; 4] = ["rules_version", "fields_missing", "fingerprint", "error"];
+const BLOCKING_BASES: [&str; 6] = [
+    "stop",
+    "rules_version",
+    "fields_missing",
+    "fingerprint",
+    "error",
+    "hold",
+];
 
 /// Whether a ruling object follows §3.5 field by field (check 6). It does not re-evaluate the
 /// ruling: rate limits depend on the witness's history, which a pack does not hold.
@@ -343,8 +389,10 @@ pub fn validate(r: &Value) -> Result<(), String> {
             "the ruling is allow or block, and its `mode` is \"watch\" (Calibrating) or \"enforce\" (On)".into(),
         );
     }
+    let stop = o["basis"] == "stop";
     let enforce = if watch {
-        if ruling != "allow" {
+        // Spec 1.3 (§12.3): an emergency stop blocks in watch mode too.
+        if ruling != "allow" && !(stop && ruling == "block") {
             return Err("when the ruling's `mode` is \"watch\" (Calibrating) the ruling is always allow".into());
         }
         o["enforce_ruling"]
@@ -359,10 +407,13 @@ pub fn validate(r: &Value) -> Result<(), String> {
         .filter(|b| {
             matches!(
                 *b,
-                "rules_version" | "fields_missing" | "fingerprint" | "error" | "rule" | "default"
+                "stop" | "rules_version" | "fields_missing" | "fingerprint" | "error" | "rule" | "hold" | "default"
             )
         })
-        .ok_or("basis is rules_version, fields_missing, fingerprint, error, rule or default")?;
+        .ok_or("basis is stop, rules_version, fields_missing, fingerprint, error, rule, hold or default")?;
+    if stop && (ruling != "block" || enforce != "block") {
+        return Err("basis stop always blocks, in watch mode too".into());
+    }
     if BLOCKING_BASES.contains(&basis) && enforce != "block" {
         return Err(format!("basis {basis} always blocks when On (`mode` is \"enforce\")"));
     }
@@ -373,8 +424,8 @@ pub fn validate(r: &Value) -> Result<(), String> {
     if !matched.iter().all(|m| m.as_str().is_some_and(super::is_rule_id)) {
         return Err("matched holds rule ids".into());
     }
-    if matched.is_empty() == matches!(basis, "error" | "rule") {
-        return Err("matched names the rules exactly for basis error and rule".into());
+    if matched.is_empty() == matches!(basis, "error" | "rule" | "hold") {
+        return Err("matched names the rules exactly for basis error, rule and hold".into());
     }
     let missing = o["missing"]
         .as_array()
@@ -440,9 +491,9 @@ pub fn validate(r: &Value) -> Result<(), String> {
         if ids.iter().enumerate().any(|(i, x)| ids[..i].contains(x)) {
             return Err(format!("the ruling's {k} names a rule twice"));
         }
-        if !matches!(basis, "error" | "rule" | "default") || o["rules"].is_null() {
+        if !matches!(basis, "error" | "rule" | "hold" | "default") || o["rules"].is_null() {
             return Err(format!(
-                "the ruling's {k} comes only from the evaluation of a rule set (basis error, rule or default)"
+                "the ruling's {k} comes only from the evaluation of a rule set (basis error, rule, hold or default)"
             ));
         }
         if k != "excepted" && watch {

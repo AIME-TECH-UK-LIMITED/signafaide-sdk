@@ -1,0 +1,55 @@
+name: Fuzz
+
+# Coverage-guided fuzzing (cargo-fuzz, libFuzzer) of the verifier's parsing: evidence packs, keys
+# documents, receipts and tool definitions (core/fuzz). Seeded from the spec vectors; each target
+# runs one minute, so the job stays a few minutes. A crash, timeout or out-of-memory fails the job
+# and its input is kept as an artifact.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz the verifier's parsing
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.94.1"
+      - name: Install cargo-fuzz (pinned version, locked dependencies)
+        run: cargo install cargo-fuzz --version 0.13.1 --locked
+      - name: Seed the corpus from the spec vectors
+        run: node scripts/fuzz-seeds.mjs core/fuzz/corpus
+      - name: Build the targets
+        working-directory: core/fuzz
+        run: cargo fuzz build --sanitizer none -O
+      - name: Run each target for 60 seconds
+        working-directory: core/fuzz
+        run: |
+          for target in pack keys receipt tool_definition; do
+            echo "::group::$target"
+            cargo fuzz run "$target" --sanitizer none -O "corpus/$target" -- \
+              -max_total_time=60 -rss_limit_mb=2048 -timeout=10
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: core/fuzz/artifacts
+          if-no-files-found: ignore

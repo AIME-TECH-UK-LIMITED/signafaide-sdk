@@ -4,7 +4,7 @@ The signafaide-verify program (the release binaries, the PyPI wheels and the sdi
 
 ## Apache License 2.0
 
-Used by: signafaide-verify 0.6.0, cmov 0.5.4, ctutils 0.4.8, drand-verify 0.6.2, ureq-proto 0.7.1, zeroize 1.9.1
+Used by: signafaide-verify 0.7.0, cmov 0.5.4, ctutils 0.4.8, drand-verify 0.6.2, ureq-proto 0.7.1, zeroize 1.9.1
 
 ```
 
@@ -3634,7 +3634,7 @@ limitations under the License.
 
 ## Apache License 2.0
 
-Used by: signafaide-core 0.6.0, fiat-crypto 0.3.0, itoa 1.0.19, libc 0.2.191, miniz_oxide 0.9.1, proc-macro2 1.0.107, quote 1.0.47, semver 1.0.28, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.154, shlex 2.0.1, syn 2.0.119, syn 3.0.10, unicode-ident 1.0.27, utf8-zero 0.8.1
+Used by: signafaide-core 0.7.0, fiat-crypto 0.3.0, itoa 1.0.19, libc 0.2.191, miniz_oxide 0.9.1, proc-macro2 1.0.107, quote 1.0.47, semver 1.0.28, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.154, shlex 2.0.1, syn 2.0.119, syn 3.0.10, unicode-ident 1.0.27, utf8-zero 0.8.1
 
 ```
 Apache License
@@ -3752,11 +3752,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## BSD 3-Clause "New" or "Revised" License
 
-Used by: curve25519-dalek 5.0.0
+Used by: curve25519-dalek 5.1.0
 
 ```
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are

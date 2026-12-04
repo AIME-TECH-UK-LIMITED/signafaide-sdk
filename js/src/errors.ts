@@ -27,9 +27,17 @@ export function explainError(code: string, docsBase?: string): string {
     status: String(e.status),
     means: e.means,
     fix: e.fix,
-    base: (docsBase ?? "").replace(/\/+$/, ""),
+    base: withoutTrailingSlashes(docsBase ?? ""),
   };
   const lines = [fill(e.status ? t.service : t.sdk, values), fill(t.means, values), fill(t.fix, values)];
   if (e.status && docsBase) lines.push(fill(t.docs, values));
   return lines.join("\n");
+}
+
+/** `s` without its trailing slashes, in linear time. Kept here, not imported: the site's build loads
+ * this file on its own (Node's type stripping, no module resolution of `./x.js` to `.ts`). */
+function withoutTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return s.slice(0, end);
 }

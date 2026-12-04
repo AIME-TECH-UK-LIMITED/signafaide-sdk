@@ -34,7 +34,17 @@ export interface Command {
 const out = (s: string): void => console.log(s);
 const err = (s: string): void => console.error(s);
 const recorder = (): Recorder => configure({ quiet: true, via: "cli" });
-const mask = (k?: string | null): string => (k ? `${k.slice(0, 13)}...` : "none");
+/** The kind of key, never any of its secret part (it goes to terminals and CI logs). */
+const mask = (k?: string | null): string =>
+  !k
+    ? "none"
+    : k.startsWith("sfa_test_")
+      ? "sfa_test_..."
+      : k.startsWith("sfa_live_")
+        ? "sfa_live_..."
+        : k.startsWith("sfa_user_")
+          ? "sfa_user_..."
+          : "set, not a signafAIde key";
 
 /** Say so when the project's `.env` names a witness that signing in does not use (§8). */
 function envUrlNote(rec: Recorder, url: string): void {
@@ -649,11 +659,12 @@ export const COMMANDS: Record<string, Command> = {
 
   export: {
     help: "download a verification pack of the whole project (every agent), or of one agent with --agent",
-    usage: "export [--agent X] [--from T] [--to T] [-o pack.json]",
+    usage: "export [--agent X] [--from T] [--to T] [--identities] [-o pack.json]",
     options: {
       agent: { type: "string" },
       from: { type: "string" },
       to: { type: "string" },
+      identities: { type: "boolean" },
       output: { type: "string", short: "o" },
     },
     async run(v) {
@@ -661,7 +672,8 @@ export const COMMANDS: Record<string, Command> = {
       const agent: string | undefined = v.agent;
       let pack;
       try {
-        pack = await rec.client(60_000).export(agent, v.from, v.to);
+        // --identities: the emails of the people who approved held calls or switched the stop (§12.5).
+        pack = await rec.client(60_000).export(agent, v.from, v.to, !!v.identities);
       } catch (e) {
         await rec.event("export");
         throw e;

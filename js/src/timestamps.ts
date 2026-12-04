@@ -9,6 +9,7 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import { VERSION } from "./version.js";
+import { trimTrailingSlashes } from "./slashes.js";
 
 export const DEFAULT_TIMESTAMP_URL = "https://mempool.space/api";
 /** Why a plain-http explorer is not asked. */
@@ -88,7 +89,7 @@ export function checkHeader(hash: string, headerHex: string): string {
 
 /** The hash and raw header of block `height` as the explorer serves them. Throws with the reason. */
 export async function blockHeader(base: string, height: number, timeoutMs = 15_000): Promise<BlockHeader> {
-  base = base.replace(/\/+$/, "");
+  base = trimTrailingSlashes(base);
   try {
     const hash = (await get(`${base}/block-height/${height}`, timeoutMs)).trim().toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error(`no block at height ${height}`);

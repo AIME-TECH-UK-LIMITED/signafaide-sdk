@@ -273,8 +273,11 @@ jobs:
           tar tzf dist/*.tar.gz | grep -q '/THIRD-PARTY-NOTICES.md$'
       - name: It builds from source, and the result runs the vectors
         run: |
-          # The build backend runs `maturin` from PATH: the pinned one in this venv.
-          PATH="/tmp/maturin/bin:$PATH" /tmp/maturin/bin/pip install --no-build-isolation --no-index dist/*.tar.gz
+          # The build backend runs `maturin` from PATH: the pinned one in this venv. The sdist is
+          # pinned by the hash of the one this job just built.
+          sdist=$(ls "$PWD"/dist/*.tar.gz)
+          echo "signafaide-verify @ file://$sdist --hash=sha256:$(sha256sum "$sdist" | cut -d' ' -f1)" > /tmp/sdist-requirements.txt
+          PATH="/tmp/maturin/bin:$PATH" /tmp/maturin/bin/pip install --require-hashes --no-build-isolation --no-index -r /tmp/sdist-requirements.txt
           node scripts/verify-vectors.mjs /tmp/maturin/bin/signafaide-verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -301,8 +304,9 @@ jobs:
           (cd js/verify && npm pack --pack-destination ../../dist)
       - name: Spec vectors and input cases through the installed package
         run: |
-          mkdir /tmp/npm-verify
-          (cd /tmp/npm-verify && npm init -y >/dev/null && npm install --ignore-scripts "$GITHUB_WORKSPACE"/dist/signafaide-verify-*.tgz)
+          # Installed from a lock that names the packed tarball (no dependencies), registry off.
+          node scripts/smoke-lock.mjs "$GITHUB_WORKSPACE"/dist/signafaide-verify-*.tgz /tmp/npm-verify
+          (cd /tmp/npm-verify && npm ci --ignore-scripts --offline --cache /tmp/npm-verify-cache)
           node scripts/verify-vectors.mjs /tmp/npm-verify/node_modules/.bin/signafaide-verify --test js/verify/dist-test/cli.js
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

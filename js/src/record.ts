@@ -20,6 +20,8 @@ import { getRecorder, noWrites, recording, recordingDisabled, telemetryHooks, ty
 import { ADAPTERS } from "./telemetry.js";
 import { deliver, development, type CallNote, type NoteHandler } from "./notes.js";
 import { VERSION } from "./version.js";
+import { argsHash, currentReceipt, type CheckReceiptPass } from "./receipt-context.js";
+import { newSalt } from "./crypto.js";
 import {
   REFUSED_PREFIX,
   RETRY_PREFIX,
@@ -355,7 +357,16 @@ class Spec {
     if (plan?.strict && plan.protectedBy.length) meta.protected_by = plan.protectedBy;
     else if (!plan && this.opts.strict) meta.protected_by = ["code"];
     const content = { input: toJsonable(input) ?? null, meta: toJsonable(meta) } as Record<string, unknown>;
-    const extra = plan ? { checks: plan.checks, disclosed: plan.disclosed, disclosedSalt: plan.disclosedSalt } : {};
+    const extra: Record<string, unknown> = plan
+      ? { checks: plan.checks, disclosed: plan.disclosed, disclosedSalt: plan.disclosedSalt }
+      : {};
+    if (plan?.strict && plan.checks.result !== "block") {
+      // Spec 1.3 (§12.1): the salted hash of the arguments as recorded asks the witness for a check
+      // receipt; the salt goes only to the tool, with the receipt.
+      plan.argsSalt = newSalt();
+      plan.argsHash = argsHash(plan.argsSalt, content.input);
+      extra.argsHash = plan.argsHash;
+    }
     const d = rec.write("decision", this.name, content, {
       agent: this.opts.agent,
       storeContent: this.opts.storeContent,
@@ -445,7 +456,7 @@ class Spec {
         this.notify(rec, plan.notes);
         throw this.refused(rec, d, err, ruling);
       }
-      return this.runChecked(rec, d, body, ruling, plan.notes);
+      return this.runChecked(rec, d, body, ruling, plan.notes, plan.receipt ?? null);
     });
   }
 
@@ -460,6 +471,7 @@ class Spec {
     fn: () => unknown,
     ruling: string,
     argNotes: readonly CallNote[] = [],
+    receipt: CheckReceiptPass | null = null,
   ): unknown {
     const failed = (e: unknown): never => {
       this.outcomeChecked(rec, d, errorContent(e), outcomeChecks(true, ruling));
@@ -493,7 +505,8 @@ class Spec {
     };
     let out: unknown;
     try {
-      out = fn();
+      // Spec 1.3 (§12.1): the tool function (and `requireReceipt` inside it) sees the receipt.
+      out = currentReceipt.run(receipt, fn);
     } catch (e) {
       return failed(e);
     }

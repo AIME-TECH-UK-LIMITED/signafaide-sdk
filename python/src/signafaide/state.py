@@ -959,7 +959,10 @@ class State:
                 for _, rec in suffix:
                     r = receipts.get(record_hash(rec))
                     if r is not None:
-                        rec["receipt"] = r
+                        # Spec 1.3 (§12.1): the check receipt and the arguments hash served the
+                        # call; they are never kept in the chain, so a pack made from it holds neither.
+                        rec["receipt"] = {k: v for k, v in r.items() if k not in ("check_receipt", "check_receipt_sig")}
+                        rec.pop("args_hash", None)
                         filled_seqs.append(rec["envelope"]["seq"])
                     out.append(jcs.dumps(rec) + "\n")
                 if filled_seqs:
@@ -1144,6 +1147,9 @@ def wire_record(rec: dict, store_content: bool) -> dict:
     if "disclosed" in rec and "disclosed_salt" in rec:
         out["disclosed"] = rec["disclosed"]
         out["disclosed_salt"] = rec["disclosed_salt"]
+    # Spec 1.3 (§12.1): the hash of a strict call's arguments, so the witness can issue a check receipt.
+    if "args_hash" in rec:
+        out["args_hash"] = rec["args_hash"]
     return out
 
 

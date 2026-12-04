@@ -246,15 +246,22 @@ def test_the_default_witnesss_keys_are_pinned(project):
     # Online, the published list never adds a key; its revoked ids are added to the pinned ones (§5).
     from signafaide.http import Client, SignafaideError
 
+    def doc(keys, revoked=()):
+        # As the witness serves it: a hybrid key's ML-DSA-65 half in `pq_keys`, beside `keys`.
+        out = {"keys": [{f: v for f, v in k.items() if f != "pq_public_key"} for k in keys]}
+        pq = [{"key_id": k["key_id"], "pq_public_key": k["pq_public_key"]} for k in keys if k.get("pq_public_key")]
+        if pq:
+            out["pq_keys"] = pq
+        if revoked:
+            out["revoked"] = [{"key_id": r, "revoked_at": None} for r in revoked]
+        return out
+
     answers = iter(
         [
             SignafaideError("offline", "network"),
-            {"keys": [_key_doc(), *DEFAULT_SERVICE_KEYS]},
-            {
-                "keys": list(DEFAULT_SERVICE_KEYS),
-                "revoked": [{"key_id": DEFAULT_SERVICE_KEYS[0]["key_id"], "revoked_at": None}],
-            },
-            {"keys": list(DEFAULT_SERVICE_KEYS)},
+            doc([_key_doc(), *DEFAULT_SERVICE_KEYS]),
+            doc(DEFAULT_SERVICE_KEYS, [DEFAULT_SERVICE_KEYS[0]["key_id"]]),
+            doc(DEFAULT_SERVICE_KEYS),
         ]
     )
 
@@ -269,8 +276,10 @@ def test_the_default_witnesss_keys_are_pinned(project):
     try:
         assert rec.checks.pull_keys() == list(DEFAULT_SERVICE_KEYS)
         assert rec.checks.pull_keys() == list(DEFAULT_SERVICE_KEYS)
-        assert rec.checks.pull_keys() == []
-        assert rec.checks.pull_keys() == []  # a later list without the revocation never undoes it
+        # Revoking the first pinned key leaves the others (a spare, a newer key) in use.
+        rest = [k for k in DEFAULT_SERVICE_KEYS if k["key_id"] != DEFAULT_SERVICE_KEYS[0]["key_id"]]
+        assert rec.checks.pull_keys() == rest
+        assert rec.checks.pull_keys() == rest  # a later list without the revocation never undoes it
         assert rec.checks.revoked_keys() == [DEFAULT_SERVICE_KEYS[0]["key_id"]]
     finally:
         Client.service_keys = original

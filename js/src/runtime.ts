@@ -51,6 +51,7 @@ import {
 import { adapterField, clientHeader, detectAgent, telemetryEnabled } from "./telemetry.js";
 import { Calls } from "./calls.js";
 import { TOOLS, byCodePoint, declaredName, telemetry, telemetryLines, toolNoteName } from "./coverage.js";
+import { trimTrailingSlashes } from "./slashes.js";
 
 const BATCH_MAX = 1000; // §6: at most 1000 records per POST /v1/records
 /** §2.4: a registration's valid_from is at most 7 days old; keep an hour of margin. */
@@ -177,6 +178,8 @@ export interface RunItem {
   checks?: Record<string, unknown>;
   disclosed?: Record<string, unknown>;
   disclosedSalt?: string;
+  /** Spec 1.3 (§12.1): the salted hash of a strict call's arguments. */
+  argsHash?: string;
 }
 
 /** Spec 1.2: the classical-key line is said once per process (`classicalKeyLine`). */
@@ -354,7 +357,7 @@ export class Recorder {
       if (!this.toldBadKey && !this.quiet) {
         this.toldBadKey = true;
         console.warn(
-          `signafaide: SIGNAFAIDE_API_KEY (${k.slice(0, 8)}...) is not a signafAIde key (sfa_test_ or sfa_live_ and 32 letters or digits); nothing is sent and records stay on this machine. Fix it or remove it.`,
+          `signafaide: SIGNAFAIDE_API_KEY is not a signafAIde key (sfa_test_ or sfa_live_ and 32 letters or digits); nothing is sent and records stay on this machine. Fix it or remove it.`,
         );
       }
       return undefined;
@@ -448,7 +451,7 @@ export class Recorder {
     const raw = this.rawApiKey;
     if (raw && !API_KEY_RE.test(raw)) {
       throw new SignafaideError(
-        `SIGNAFAIDE_API_KEY (${raw.slice(0, 8)}...) is not a signafAIde key (sfa_test_ or sfa_live_ and 32 letters or digits): fix it, or remove it to create a sandbox.`,
+        `SIGNAFAIDE_API_KEY is not a signafAIde key (sfa_test_ or sfa_live_ and 32 letters or digits): fix it, or remove it to create a sandbox.`,
         { code: "invalid_key" },
       );
     }
@@ -597,6 +600,7 @@ export class Recorder {
       checks?: Record<string, unknown>;
       disclosed?: Record<string, unknown>;
       disclosedSalt?: string;
+      argsHash?: string;
     } = {},
   ): SignedRecord {
     return this.writeRun(
@@ -609,6 +613,7 @@ export class Recorder {
           checks: opts.checks,
           disclosed: opts.disclosed,
           disclosedSalt: opts.disclosedSalt,
+          argsHash: opts.argsHash,
         },
       ],
       opts,
@@ -639,13 +644,26 @@ export class Recorder {
         for (const e of Object.values(this.adoptInto(bucket, apiKey))) this.report(`signafaide: ${e.message}`);
       const [project, env] = bucket.split("/") as [string, "test" | "live"];
       // Before the project is known, an envelope cannot name it: keep a draft, signed when it is (§8).
-      const builds = items.map(({ kind, name, content, ref, checks, disclosed, disclosedSalt }) =>
+      const builds = items.map(({ kind, name, content, ref, checks, disclosed, disclosedSalt, argsHash }) =>
         bucket.startsWith(PENDING + "/")
           ? (seq: number, prev: string | null, prevTime: string | null) => {
               const [time, c] = this.timed(content, prevTime, agent, scope);
               return makeDraft(
                 key,
-                { kind, agent, seq, prev, name, content: c, ref: ref ?? null, time, checks, disclosed, disclosedSalt },
+                {
+                  kind,
+                  agent,
+                  seq,
+                  prev,
+                  name,
+                  content: c,
+                  ref: ref ?? null,
+                  time,
+                  checks,
+                  disclosed,
+                  disclosedSalt,
+                  argsHash,
+                },
                 sc,
               );
             }
@@ -665,6 +683,7 @@ export class Recorder {
                 checks,
                 disclosed,
                 disclosedSalt,
+                argsHash,
               });
             },
       );
@@ -1723,6 +1742,11 @@ export function getRecorder(): Recorder {
   return (current ??= new Recorder());
 }
 
+/** The default recorder when this process already has one; never makes one. */
+export function currentRecorder(): Recorder | undefined {
+  return current;
+}
+
 /** Replace the default recorder (used by `init` and tests). */
 export function configure(opts: RecorderOptions = {}): Recorder {
   current?.close();
@@ -1737,7 +1761,7 @@ export function legalLinks(
   url: string,
 ): { terms_url: string; privacy_url: string } {
   const ok = (v: unknown): v is string => typeof v === "string" && v.length <= 300 && /^https?:\/\/[^\s]+$/.test(v);
-  const base = url.replace(/\/+$/, "");
+  const base = trimTrailingSlashes(url);
   return {
     terms_url: ok(resp.terms_url) ? resp.terms_url : `${base}/legal/terms`,
     privacy_url: ok(resp.privacy_url) ? resp.privacy_url : `${base}/legal/privacy`,

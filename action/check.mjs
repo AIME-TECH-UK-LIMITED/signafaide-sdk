@@ -114,7 +114,8 @@ if (python === "true" || (python === "auto" && pyFiles > 0)) {
 const repoPath = (f) => (dir === "." ? f : path.posix.join(dir.split(path.sep).join("/"), f));
 const esc = (s) => String(s).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 const escProp = (s) => esc(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
-const cell = (s) => String(s).replace(/\|/g, "\\|").replace(/\n/g, " ");
+// A Markdown table cell: backslashes first, so a "\" in the text cannot undo the "\|" escape.
+const cell = (s) => String(s).replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 
 const unprotected = results.flatMap((r) => r.unprotected);
 const allowed = results.flatMap((r) => r.allowed);

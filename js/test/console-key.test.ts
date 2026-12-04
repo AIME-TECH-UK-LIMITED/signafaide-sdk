@@ -480,19 +480,19 @@ describe("the Node transport and a proxy (3)", () => {
   });
 
   const pem = cert();
-  it.skipIf(!pem)(
+  // The test's own CA is added to the trusted ones (Node 22.15 and later); certificate checks stay on.
+  const T = tls as unknown as {
+    getCACertificates?: (k: string) => string[];
+    setDefaultCACertificates?: (c: string[]) => void;
+  };
+  it.skipIf(!pem || !T.setDefaultCACertificates || !T.getCACertificates)(
     "reaches an https witness through a CONNECT proxy that allows it; the name is never looked up here",
     async () => {
       const srv = https.createServer({ key: pem!.key, cert: pem!.cert }, answer);
       const port = await listen(srv);
       const p = await proxy({ "witness.test:443": port });
-      const T = tls as unknown as {
-        getCACertificates?: (k: string) => string[];
-        setDefaultCACertificates?: (c: string[]) => void;
-      };
-      const before = T.getCACertificates?.("default");
-      if (T.setDefaultCACertificates) T.setDefaultCACertificates([...(before ?? []), pem!.cert]);
-      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+      const before = T.getCACertificates!("default");
+      T.setDefaultCACertificates!([...before, pem!.cert]);
       try {
         const c = new Client("https://witness.test", undefined, 5000, "test", {
           transport: nodeTransport(() => true, { HTTPS_PROXY: p.url }),
@@ -500,8 +500,7 @@ describe("the Node transport and a proxy (3)", () => {
         expect(await c.serviceKeys()).toMatchObject({ keys: [] });
         expect(p.seen).toEqual(["CONNECT witness.test:443 HTTP/1.1"]);
       } finally {
-        if (T.setDefaultCACertificates && before) T.setDefaultCACertificates(before);
-        delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+        T.setDefaultCACertificates!(before);
         await p.close();
         srv.close();
       }

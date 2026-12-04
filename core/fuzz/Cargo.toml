@@ -1,0 +1,52 @@
+# Coverage-guided fuzzing of the verifier's parsing (cargo-fuzz, libFuzzer): hostile packs, keys
+# documents, receipts and tool definitions must give an error or a FAIL, never a panic, a hang or
+# unbounded memory. Run: `cargo fuzz run <target> --sanitizer none -- -max_total_time=60`, with a
+# corpus made by `node scripts/fuzz-seeds.mjs core/fuzz/corpus` (see .github/workflows/fuzz.yml).
+[package]
+name = "signafaide-core-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+signafaide-core = { path = ".." }
+
+# Not part of any other workspace.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "pack"
+path = "fuzz_targets/pack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keys"
+path = "fuzz_targets/keys.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "receipt"
+path = "fuzz_targets/receipt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tool_definition"
+path = "fuzz_targets/tool_definition.rs"
+test = false
+doc = false
+bench = false

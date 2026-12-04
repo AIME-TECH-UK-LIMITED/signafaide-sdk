@@ -29,6 +29,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 from . import checks as checks_lib
 from . import calls as calls_lib
 from . import jcs, runtime, telemetry
+from . import receipts as receipts_lib
+from .crypto import new_salt
 from ._version import __version__
 from .checks_runtime import CheckError, Plan, SignafaideBlocked, ToolInfo, call_link
 from .coverage import declared_name
@@ -240,6 +242,12 @@ class _Spec:
             if plan is not None
             else {}
         )
+        if plan is not None and plan.strict and plan.checks["result"] != "block":
+            # Spec 1.3 (§12.1): the salted hash of the arguments as recorded asks the witness for a
+            # check receipt; the salt goes only to the tool, with the receipt.
+            plan.args_salt = new_salt()
+            plan.args_hash = receipts_lib.args_hash(plan.args_salt, to_jsonable(args))
+            extra["args_hash"] = plan.args_hash
         b = _CALL.get()
         if b is not None:
             meta["call"] = b.meta()
@@ -460,6 +468,7 @@ class _Spec:
                     self._notify(rec, plan.notes)
                     raise self._refused(rec, d, err, ruling)
             token = runtime.RECORDING.set(self.name)
+            held = receipts_lib.CURRENT.set(plan.receipt)
             try:
                 out = fn()
             except BaseException as e:
@@ -467,6 +476,7 @@ class _Spec:
                 self._notify(rec, plan.notes)
                 raise
             finally:
+                receipts_lib.CURRENT.reset(held)
                 runtime.RECORDING.reset(token)
         finally:
             self._ended(claimed)
@@ -496,6 +506,7 @@ class _Spec:
                     self._notify(rec, plan.notes)
                     raise self._refused(rec, d, err, ruling)
             token = runtime.RECORDING.set(self.name)
+            held = receipts_lib.CURRENT.set(plan.receipt)
             try:
                 out = await fn()
             except BaseException as e:
@@ -503,6 +514,7 @@ class _Spec:
                 self._notify(rec, plan.notes)
                 raise
             finally:
+                receipts_lib.CURRENT.reset(held)
                 runtime.RECORDING.reset(token)
         finally:
             self._ended(claimed)

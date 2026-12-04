@@ -314,6 +314,12 @@ pub struct Receipt {
     /// Why the witness could not rule (`rules_unavailable`); not signed (§3.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruling_error: Option<String>,
+    /// Spec 1.3 (§12.2): a person's decision on a held decision, kept as sent: check 6 verifies it.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Value>,
+    /// The service's signature over domain `approval` and `approval_hash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_sig: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -751,6 +757,15 @@ pub struct Pack {
     /// `checks.rules` hashes, not by the export statement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_rules: Option<Vec<Value>>,
+    /// Spec 1.3 (§12.3): the stop records of the project and env, `{stop, stop_sig}`, in `seq`
+    /// order; present only when there is one. Bound by the export statement's `stops`.
+    #[serde(default, deserialize_with = "some", skip_serializing_if = "Option::is_none")]
+    pub stops: Option<Vec<Value>>,
+    /// Spec 1.3 (§12.5): identity statements, `{identity, identity_sig}`, present only when the
+    /// person exporting asked for them; each names the email of a person id the pack's approvals
+    /// and stop records use. Signed by the service, not bound by the export statement.
+    #[serde(default, deserialize_with = "some", skip_serializing_if = "Option::is_none")]
+    pub identities: Option<Vec<Value>>,
     /// The service's signature (domain `export`) over the export statement (§7).
     pub export_sig: String,
 }
@@ -835,6 +850,15 @@ pub struct ExportStatement<'a> {
     /// when the pack has `rule_sets`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule_sets: Option<Vec<Hash>>,
+    /// Spec 1.3: the `stop_hash` of each `stops` entry of the pack, in pack order; present exactly
+    /// when the pack has `stops`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stops: Option<Vec<Hash>>,
+    /// Spec 1.3: the `approval_hash` of each record's `receipt.approval`, in pack order (records
+    /// without one are skipped); present exactly when a record of the pack carries an approval,
+    /// so an approval cannot be taken out of a pack unnoticed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approvals: Option<Vec<Hash>>,
 }
 
 impl ExportStatement<'_> {
@@ -879,6 +903,27 @@ impl Pack {
                         })
                         .collect::<Result<_>>()?,
                 ),
+            },
+            stops: match &self.stops {
+                None => None,
+                Some(list) => Some(
+                    list.iter()
+                        .map(|s| {
+                            s.get("stop")
+                                .ok_or_else(|| Error::new("a stops entry has no stop"))
+                                .and_then(hash_json)
+                        })
+                        .collect::<Result<_>>()?,
+                ),
+            },
+            approvals: {
+                let list: Vec<Hash> = self
+                    .records
+                    .iter()
+                    .filter_map(|r| r.pointer("/receipt/approval"))
+                    .map(hash_json)
+                    .collect::<Result<_>>()?;
+                (!list.is_empty()).then_some(list)
             },
         })
     }

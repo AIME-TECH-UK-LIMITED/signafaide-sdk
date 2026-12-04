@@ -47,8 +47,9 @@ jobs:
       - name: Install into an empty project and run the vectors on Node.js 20
         run: |
           node --version
-          mkdir /tmp/smoke && cd /tmp/smoke && npm init -y >/dev/null
-          npm install --ignore-scripts /tmp/pack/signafaide-verify-*.tgz
+          # Installed from a lock that names the packed tarball (no dependencies), registry off.
+          node scripts/smoke-lock.mjs /tmp/pack/signafaide-verify-*.tgz /tmp/smoke
+          cd /tmp/smoke && npm ci --ignore-scripts --offline --cache /tmp/smoke-cache
           ./node_modules/.bin/signafaide-verify --version
           cd "$GITHUB_WORKSPACE"
           node scripts/verify-vectors.mjs /tmp/smoke/node_modules/.bin/signafaide-verify --test js/verify/dist-test/cli.js

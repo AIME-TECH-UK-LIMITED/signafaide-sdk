@@ -496,13 +496,33 @@ mod tests {
         serde_json::from_str::<serde_json::Value>(PINNED_KEYS).unwrap()["keys"][0].clone()
     }
 
+    /// The pinned keys document with its first key replaced by `k` (the other pinned keys, and
+    /// `pq_keys`, as pinned), plus `extra` top-level fields.
+    fn pinned_with(k: serde_json::Value, extra: serde_json::Value) -> String {
+        let mut d: serde_json::Value = serde_json::from_str(PINNED_KEYS).unwrap();
+        d["keys"][0] = k;
+        if let serde_json::Value::Object(m) = extra {
+            for (f, v) in m {
+                d[f] = v;
+            }
+        }
+        d.to_string()
+    }
+
+    fn pinned_count() -> usize {
+        serde_json::from_str::<serde_json::Value>(PINNED_KEYS).unwrap()["keys"]
+            .as_array()
+            .unwrap()
+            .len()
+    }
+
     /// A pinned key retired in the published list: the cross-check passes and the keys used for
     /// verification carry that valid_to, so records the key signed after it fail check 6.
     #[test]
     fn retirement_and_revocation_are_applied_changes_differ() {
         let mut k = pinned0();
         k["valid_to"] = "2026-12-01T00:00:00.000Z".into();
-        let doc = serde_json::json!({"keys": [k.clone()]}).to_string();
+        let doc = pinned_with(k.clone(), serde_json::json!({}));
         let (_, retired, _, keys) = compare_keys(&doc).unwrap().unwrap();
         assert_eq!(
             retired,
@@ -515,15 +535,18 @@ mod tests {
         assert_eq!(used[0].valid_to.as_deref(), Some("2026-12-01T00:00:00.000Z"));
         // A revocation there is applied: the key stays in the list (and in keys_hash) and is
         // listed under `revoked` in the keys verified with; unknown fields in the entry are ignored.
-        let revoked = serde_json::json!({"keys": [pinned0()], "revoked": [{"key_id": k["key_id"], "reason": "compromised", "later": 1}]});
-        let (_, _, ids, keys) = compare_keys(&revoked.to_string()).unwrap().unwrap();
+        let revoked = pinned_with(
+            pinned0(),
+            serde_json::json!({"revoked": [{"key_id": k["key_id"], "reason": "compromised", "later": 1}]}),
+        );
+        let (_, _, ids, keys) = compare_keys(&revoked).unwrap().unwrap();
         assert_eq!(ids, vec![k["key_id"].as_str().unwrap().to_string()]);
         let (all, barred) = signafaide_verify::load_service_keys(&keys).unwrap();
-        assert_eq!((all.len(), barred), (1, ids));
+        assert_eq!((all.len(), barred), (pinned_count(), ids));
         // Changed bytes or a missing key: KEYS DIFFER.
         let mut changed = pinned0();
         changed["public_key"] = "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg".into();
-        assert!(compare_keys(&serde_json::json!({"keys": [changed]}).to_string())
+        assert!(compare_keys(&pinned_with(changed, serde_json::json!({})))
             .unwrap()
             .is_err());
         assert!(compare_keys(r#"{"keys": []}"#).unwrap().is_err());
@@ -535,13 +558,15 @@ mod tests {
             serde_json::json!([{"key_id": "x", "revoked_at": 5}]),
             serde_json::json!([{"key_id": "x", "reason": ["x"]}]),
         ] {
-            let doc = serde_json::json!({"keys": [pinned0()], "revoked": bad});
-            assert!(compare_keys(&doc.to_string()).unwrap().is_err(), "{doc}");
+            let doc = pinned_with(pinned0(), serde_json::json!({"revoked": bad}));
+            assert!(compare_keys(&doc).unwrap().is_err(), "{doc}");
         }
         // null revoked_at and reason are read as absent (the core's Option fields).
-        let nulls =
-            serde_json::json!({"keys": [pinned0()], "revoked": [{"key_id": "x", "revoked_at": null, "reason": null}]});
-        assert!(compare_keys(&nulls.to_string()).unwrap().is_ok());
+        let nulls = pinned_with(
+            pinned0(),
+            serde_json::json!({"revoked": [{"key_id": "x", "revoked_at": null, "reason": null}]}),
+        );
+        assert!(compare_keys(&nulls).unwrap().is_ok());
         // A valid_to that is not a protocol time string makes the document malformed.
         for to in [
             serde_json::json!(5),
@@ -550,14 +575,12 @@ mod tests {
         ] {
             let mut k = pinned0();
             k["valid_to"] = to;
-            let doc = serde_json::json!({"keys": [k]});
-            assert!(compare_keys(&doc.to_string()).unwrap().is_err(), "{doc}");
+            let doc = pinned_with(k, serde_json::json!({}));
+            assert!(compare_keys(&doc).unwrap().is_err(), "{doc}");
         }
         let mut k = pinned0();
         k["valid_to"] = serde_json::Value::Null;
-        assert!(compare_keys(&serde_json::json!({"keys": [k]}).to_string())
-            .unwrap()
-            .is_ok());
+        assert!(compare_keys(&pinned_with(k, serde_json::json!({}))).unwrap().is_ok());
     }
 
     /// The vectors' key_lifecycle.cross_check cases through this binary's cross-check.

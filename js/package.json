@@ -1,6 +1,6 @@
 {
   "name": "signafaide",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Checks risky AI agent tool calls before they run: an independent witness allows or blocks them under your rules, and every call is signed and verifiable offline.",
   "license": "Apache-2.0",
   "type": "module",
@@ -45,12 +45,14 @@
       }
     },
     "./service-keys.json": "./service-keys.json",
+    "./tool-rules.json": "./tool-rules.json",
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "README.md",
-    "service-keys.json"
+    "service-keys.json",
+    "tool-rules.json"
   ],
   "sideEffects": false,
   "scripts": {
@@ -91,6 +93,7 @@
     "@traceloop/instrumentation-langchain": "^0.27.0",
     "@types/node": "^20.19.0",
     "ai": "^7.0.173",
+    "fast-check": "^4.10.3",
     "langchain": "^1.6.6",
     "prettier": "^3.3.3",
     "tsup": "^9.0.0",
@@ -118,5 +121,8 @@
     "signing",
     "mcp",
     "opentelemetry"
-  ]
+  ],
+  "overrides": {
+    "tar": "7.5.24"
+  }
 }

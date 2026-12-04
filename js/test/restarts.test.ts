@@ -136,8 +136,8 @@ describe("the skill", () => {
     expect(body).not.toMatch(/—|–/);
   });
 
-  it("the version is 0.6.0 everywhere the package says it", () => {
-    expect(VERSION).toBe("0.6.0");
+  it("the version is 0.7.0 everywhere the package says it", () => {
+    expect(VERSION).toBe("0.7.0");
     expect(JSON.parse(fs.readFileSync(path.join(__dirname, "../package.json"), "utf8")).version).toBe(VERSION);
     expect(JSON.parse(fs.readFileSync(path.join(__dirname, "../mcp/package.json"), "utf8")).version).toBe(VERSION);
   });
@@ -255,7 +255,7 @@ describe("the release check", () => {
       );
       expect(run(dir)).toMatch(
         new RegExp(
-          `FAIL  versions disagree with js/package.json \\(9\\.9\\.9\\): verifier/Cargo.toml ${VERSION.replace(/\./g, "\\.")}`,
+          `FAIL  versions disagree with js/package.json \\(9\\.9\\.9\\): verifier/Cargo.toml ${VERSION.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
         ),
       );
       // A reference to the .com domain anywhere in the repository is a failure.

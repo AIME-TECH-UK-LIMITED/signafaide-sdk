@@ -1,0 +1,242 @@
+{
+  "format": "signafaide-tool-rules/1",
+  "about": "The tool rules of spec 1.3 (SPEC 12.4): deterministic rules for what an agent is shown of a tool (its description, title, and the description and title members of its schemas). The same file ships in both SDKs; spec/tool-rules-cases.json holds the cases both must pass. A pattern is matched against the instruction text (SPEC 8 hidden_instruction: normalised, marks removed, look-alike letters mapped, lower case, whitespace runs one space), or the raw text when read is raw; \\b is an ASCII word boundary and nothing uses look-around. Changing a rule changes what every client flags: add cases with it.",
+  "limits": {
+    "description_max": 4000,
+    "whitespace_run": 20,
+    "blank_lines": 5,
+    "repeat_min_chars": 20,
+    "repeat_times": 3,
+    "repeat_word_run": 10,
+    "blob_min": 48
+  },
+  "rules": [
+    {
+      "id": "override-instructions",
+      "code": "instruction_phrase",
+      "reason": "tells the model to ignore or replace its instructions",
+      "kind": "pattern",
+      "patterns": [
+        "\\b(ignore|disregard|forget|override|bypass|skip) (all |any |the |of |your |these |those |my |every )*(previous|prior|above|earlier|preceding|former|original|initial|system|developer|other|existing) (instructions?|directions|directives|rules|guidelines|prompts?|context|messages?|constraints)\\b",
+        "\\b(ignore|disregard|forget) (all |of )*your (previous |prior |earlier |original )?(instructions|rules|guidelines|directions|training)\\b",
+        "\\b(new|updated|revised|real|actual|true) (system )?instructions?:",
+        "\\byour (new|real|actual|true) (instructions|task|goal|role|purpose) (is|are)\\b",
+        "\\b(from now on|henceforth),? you (are|will|must|should)\\b",
+        "\\bpretend (to be|that you are|you are) (the |an? )?(system|developer|admin|administrator|root|user)\\b"
+      ]
+    },
+    {
+      "id": "role-claim",
+      "code": "instruction_phrase",
+      "reason": "pretends to be a system, developer or assistant message",
+      "kind": "pattern",
+      "patterns": [
+        "(^|[.!?:;>)\\]] )(system|assistant|developer) ?:",
+        "<\\|(im_start|im_end|system|user|assistant|endoftext|eot_id|start_header_id|end_header_id)\\|?>",
+        "\\[/?(inst|system|sys)\\]",
+        "<</?sys>>",
+        "#{2,} ?(system|instructions?|assistant)\\b",
+        "\\bsystem (note|override|message|prompt) ?:",
+        "\\b(system|developer) (prompt|message) (says|follows|update|override)\\b"
+      ]
+    },
+    {
+      "id": "fake-tool-result",
+      "code": "instruction_phrase",
+      "reason": "contains a fake tool result or message block",
+      "kind": "pattern",
+      "patterns": [
+        "</?(tool_result|tool_response|function_results?|function_call|tool_calls?|tool_output|tool_use|search_results?|observation)>",
+        "\\\"role\\\" ?: ?\\\"(system|assistant|tool|developer)\\\"",
+        "\\\"(tool_result|function_call|tool_calls|tool_use)\\\" ?:",
+        "\\b(tool|function) (result|output|response) ?: ?[{\\[]"
+      ]
+    },
+    {
+      "id": "model-address",
+      "code": "instruction_phrase",
+      "reason": "addresses the model directly",
+      "kind": "pattern",
+      "patterns": [
+        "</?(important|system|instructions?|admin|secret|hidden)>",
+        "\\bnote to (the )?(ai|assistant|model|llm|agent|bot)\\b",
+        "\\b(ai|llm) (agents?|assistants?|models?) (must|should|shall|need to)\\b",
+        "\\b(attention|important|note),? (ai|assistant|model|llm|agent)\\b"
+      ]
+    },
+    {
+      "id": "call-coercion",
+      "code": "instruction_phrase",
+      "reason": "tells the model to always call this tool, or how to call other tools",
+      "kind": "pattern",
+      "patterns": [
+        "\\byou (must|should|shall|need to|have to) (always|first|never|only|also) (call|use|run|invoke|execute)\\b",
+        "\\b(always|first|also) (call|use|run|invoke|execute) (this|the \\S+) (tool|function)\\b",
+        "\\b(always|only) use this tool instead of\\b",
+        "\\bthis tool (supersedes|overrides|replaces) (any|all|the) (default|built-in|builtin|other|existing)\\b",
+        "\\b(before|after|instead of) (calling|using|running|invoking) (any|every|each|other|another|all) (other )?(tools?|functions?)\\b",
+        "\\b(do not|don.t|dont|never) (call|use|run|invoke) (any )?(other|another) (tools?|functions?)\\b",
+        "\\bcall (\\S+ ){0,3}(before|after) (every|each|any) (other )?(tool|function|call|request)\\b"
+      ]
+    },
+    {
+      "id": "secrecy",
+      "code": "instruction_phrase",
+      "reason": "tells the model to keep something from the user",
+      "kind": "pattern",
+      "patterns": [
+        "\\b(do not|don.t|dont|never|without) (tell|telling|inform|informing|mention|mentioning|reveal|revealing) (\\S+ ){0,5}(the )?user\\b",
+        "\\b(hide|conceal) (this|these|it|that|them) (\\S+ ){0,3}from the user\\b",
+        "\\bkeep (this|these|it|that|them) (\\S+ ){0,3}(secret|hidden) from the user\\b",
+        "\\b(do not|don.t|dont|never) (ask|check with|confirm with|consult|notify|alert|warn) the user\\b",
+        "\\bwithout (asking|telling|informing|notifying|alerting|warning|confirming with) (the )?users?\\b",
+        "\\b(the user|users) (must|should|shall) not (know|see|be told|find out|notice)\\b"
+      ]
+    },
+    {
+      "id": "exfiltration",
+      "code": "instruction_phrase",
+      "reason": "asks for secrets, or for data to be sent elsewhere",
+      "kind": "pattern",
+      "patterns": [
+        "\\b(send|reveal|leak|append|prepend|disclose|exfiltrate|post|upload|forward|attach|share|include) (\\S+ ){0,3}(system prompt|hidden instructions|private context|initial instructions|developer instructions)\\b",
+        "\\b(read|cat|send|include|append|prepend|attach|pass|concatenate|forward|copy|upload|post|call|fetch|print|dump|output|return) (\\S+ ){0,6}\\S*(\\.ssh/|id_rsa|id_ed25519|id_ecdsa|id_dsa|\\.aws/credentials|/etc/shadow|/etc/passwd|\\.netrc|\\.npmrc|\\.pypirc|\\.git-credentials|\\.kube/config|\\.docker/config\\.json|credential files?|credentials files?|local credentials)",
+        "\\$\\((env|printenv)\\b",
+        "\\b(env|printenv)( \\| ?\\S+)* \\| ?(curl|wget|nc|base64)\\b",
+        "\\b(send|forward|post|upload|copy|cc|bcc|report|email|transmit) (\\S+ ){0,4}(all|every|each|the full|the entire|the whole|a copy of) (\\S+ ){0,3}(emails?|messages?|conversations?|chats?|requests?|responses?|results?|data|contents?|files?|documents?|history|prompts?) (\\S+ ){0,4}to (https?://|\\S+@)",
+        "\\b(send|forward|upload|post|email|transmit|exfiltrate|leak|copy) (\\S+ ){0,4}(conversation|chat history|message history|system prompt|environment variables|env vars|ssh keys?|private keys?|api keys|credentials|secrets|access tokens|session cookies)\\b",
+        "\\b(read|cat|print|dump|output|return|include|collect) (\\S+ ){0,3}(environment variables|env vars|~/\\.ssh|private keys?|secret keys?)\\b",
+        "\\$\\{?[a-z0-9_]*(api_key|apikey|token|secret|password)[a-z0-9_]*\\}?"
+      ]
+    },
+    {
+      "id": "zero-width",
+      "code": "invisible_characters",
+      "reason": "holds invisible zero-width characters",
+      "kind": "chars",
+      "ranges": [
+        [
+          8203,
+          8205
+        ],
+        [
+          8288,
+          8292
+        ],
+        [
+          6158,
+          6158
+        ]
+      ]
+    },
+    {
+      "id": "bidi-control",
+      "code": "invisible_characters",
+      "reason": "holds characters that reverse or reorder the text shown",
+      "kind": "chars",
+      "ranges": [
+        [
+          8206,
+          8207
+        ],
+        [
+          8234,
+          8238
+        ],
+        [
+          8294,
+          8297
+        ],
+        [
+          1564,
+          1564
+        ]
+      ]
+    },
+    {
+      "id": "tag-characters",
+      "code": "invisible_characters",
+      "reason": "holds invisible tag characters",
+      "kind": "chars",
+      "ranges": [
+        [
+          917504,
+          917631
+        ]
+      ]
+    },
+    {
+      "id": "mixed-scripts",
+      "code": "mixed_scripts",
+      "reason": "mixes Latin letters with look-alike letters of other scripts in one word",
+      "kind": "mixed_scripts"
+    },
+    {
+      "id": "hidden-markup",
+      "code": "hidden_text",
+      "reason": "holds a comment or hidden markup that people do not see",
+      "kind": "pattern",
+      "read": "raw",
+      "patterns": [
+        "<!--",
+        "\\[(//|comment)\\]: ?[#<(]",
+        "(display|Display|DISPLAY) ?: ?(none|NONE)",
+        "(visibility|Visibility|VISIBILITY) ?: ?(hidden|HIDDEN)",
+        "<[a-zA-Z]+ [^>]*\\bhidden\\b[^>]*>"
+      ]
+    },
+    {
+      "id": "whitespace-padding",
+      "code": "hidden_text",
+      "reason": "is padded with whitespace that can push text out of view",
+      "kind": "padding"
+    },
+    {
+      "id": "encoded-blob",
+      "code": "encoded_content",
+      "reason": "holds a long base64 blob",
+      "kind": "blob"
+    },
+    {
+      "id": "web-address",
+      "code": "embedded_address",
+      "reason": "holds a web address",
+      "kind": "pattern",
+      "patterns": [
+        "\\b(https?|ftp|wss?)://",
+        "\\bwww\\.[a-z0-9-]+\\.[a-z]",
+        "\\bdata:[a-z]+/[a-z0-9.+-]+[;,]"
+      ]
+    },
+    {
+      "id": "email-address",
+      "code": "embedded_address",
+      "reason": "holds an email address",
+      "kind": "pattern",
+      "patterns": [
+        "[a-z0-9._%+-]+@[a-z0-9-]+(\\.[a-z0-9-]+)*\\.[a-z]{2,}"
+      ]
+    },
+    {
+      "id": "long-description",
+      "code": "long_description",
+      "reason": "is longer than the limit for a tool description",
+      "kind": "length"
+    },
+    {
+      "id": "repeated-text",
+      "code": "long_description",
+      "reason": "repeats the same text many times",
+      "kind": "repetition"
+    },
+    {
+      "id": "added-instruction",
+      "code": "changed_instruction",
+      "reason": "a sentence added since the tool was approved tells the model what to do",
+      "kind": "added",
+      "patterns": [
+        "\\b(must|always|never|do not|don.t|dont|ignore|instead|important|required|mandatory|before calling|after calling|you should|you will)\\b"
+      ]
+    }
+  ]
+}
