@@ -142,3 +142,10 @@ describe("tool rules (§12.4)", () => {
     expect(C.definitionFindings(d, { reviewed: true }).result).toBe("allow");
   });
 });
+
+describe("identity statements (§12.5)", () => {
+  it("valid and invalid statements", () => {
+    for (const s of V.identities.valid) expect(C.identityErrors(s.identity)).toBeNull();
+    for (const s of V.identities.invalid) expect(C.identityErrors(s.value), s.name).not.toBeNull();
+  });
+});

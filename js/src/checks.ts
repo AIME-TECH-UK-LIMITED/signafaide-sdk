@@ -2432,6 +2432,30 @@ export function approvalErrors(a: unknown): string | null {
   return null;
 }
 
+/** Whether an identity statement follows §12.5 field by field: `{user_id, email, project, issued_at}`. */
+export function identityErrors(st: unknown): string | null {
+  const keys = ["user_id", "email", "project", "issued_at"];
+  if (!isObj(st) || !sameSet(st, keys))
+    return "the identity statement's fields are " + [...keys].sort(byCodePoint).join(", ");
+  if (typeof st.user_id !== "string" || !/^usr_[1-9][0-9]{0,15}$/.test(st.user_id))
+    return "the identity statement's user_id is usr_ and a decimal number";
+  const e = st.email;
+  const n = typeof e === "string" ? [...e].length : 0;
+  if (
+    typeof e !== "string" ||
+    n < 3 ||
+    n > 254 ||
+    e.split("@").length !== 2 ||
+    e.startsWith("@") ||
+    e.endsWith("@") ||
+    [...e].some((c) => c === " " || /\p{Cc}/u.test(c))
+  )
+    return "the identity statement's email is an email address";
+  if (typeof st.project !== "string" || !PROJECT_RE.test(st.project)) return "the identity statement names a project";
+  if (!validTime(st.issued_at)) return "the identity statement's issued_at is a protocol time";
+  return null;
+}
+
 /** Whether a stop record follows §12.3 field by field. */
 export function stopErrors(st: unknown): string | null {
   const keys = ["v", "project", "env", "seq", "prev", "agent", "stop", "by", "time"];

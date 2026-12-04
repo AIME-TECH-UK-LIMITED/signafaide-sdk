@@ -872,6 +872,30 @@ export class ChecksState {
     return this.listHeld()?.doc ?? null;
   }
 
+  /** Spec 1.3 (§12.4): the tools whose definition the tool rules flag on this machine, with the
+   * rules that matched (id and reason), for `signafaide checks status`. Written only when a tool's
+   * entry changes; a tool no longer flagged is taken out. Never sent anywhere. */
+  noteFlagged(tool: string, matched: MatchedRule[]): void {
+    try {
+      const p = path.join(this.home, "flagged.json");
+      const doc = readJson(p);
+      const out: Json = isObj(doc) ? doc : {};
+      const rules = matched.map((m) => ({ id: m.id, reason: m.reason }));
+      const was = out[tool];
+      if (!rules.length) {
+        if (was === undefined) return;
+        delete out[tool];
+      } else {
+        if (isObj(was) && JSON.stringify(was.rules) === JSON.stringify(rules)) return;
+        out[tool] = { rules, at: now() };
+      }
+      fs.mkdirSync(this.home, { recursive: true });
+      writeAtomic(p, pretty(out));
+    } catch {
+      /* status only: a call never fails for this */
+    }
+  }
+
   private approvedPath(agent: string): string {
     return path.join(this.home, "approved", `${agent}.json`);
   }
@@ -1912,6 +1936,7 @@ export class ChecksState {
               matched: toolRulesHit,
             })
           : null;
+      if (shown !== null) this.noteFlagged(decl, toolRulesHit);
       const argF = C.argumentFindings(args);
       const f = C.decisionInstructionFindings(def, argF);
       if (shown !== null || f.found.length) results.push(C.entry("hidden_instruction", f, mode));
@@ -2485,6 +2510,7 @@ export class ChecksState {
         reviewed,
         matched,
       });
+      if (declared) this.noteFlagged(declared, matched);
       if (r.result !== "allow") {
         block = true;
         const words = matched.length ? `; the tool rules say it ${verdictWords(matched)}` : "";
@@ -2634,6 +2660,16 @@ export class ChecksState {
         : "shared fingerprint list: none held",
     );
     lines.push(`ruling timeout: ${f.ruling_timeout_ms ?? C.RULING_TIMEOUT_MS} ms`);
+    // Spec 1.3 (§12.4): the tools the tool rules flag here, and which rules matched.
+    const flagged = readJson(path.join(this.home, "flagged.json"));
+    if (isObj(flagged))
+      for (const t of Object.keys(flagged).sort(byCodePoint)) {
+        const rules = Array.isArray(flagged[t]?.rules) ? flagged[t].rules : [];
+        if (rules.length)
+          lines.push(
+            `flagged tool ${t}: ${rules.map((r: Json) => `${r.reason} (rule ${r.id})`).join("; ")}; approve it in the console when it is meant`,
+          );
+      }
     const fromConsole = rs && isObj(rs.protect) ? Object.keys(rs.protect) : [];
     const strict = [...new Set([...(real ? this.strictTools(real) : []), ...fromConsole])].sort(byCodePoint);
     const word = "protected tool";

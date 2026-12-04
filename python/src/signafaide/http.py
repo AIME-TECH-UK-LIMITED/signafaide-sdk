@@ -246,9 +246,17 @@ class Client:
         """``{record, receipt, anchor}`` of one record of the key's project."""
         return self.request("GET", f"/v1/records/{urllib.parse.quote(record_hash)}")
 
-    def export(self, agent: Optional[str] = None, from_: Optional[str] = None, to: Optional[str] = None) -> dict:
-        """A verification pack (§7) of the whole project, or of one agent."""
-        return self.request("GET", "/v1/export", query={"agent": agent, "from": from_, "to": to})
+    def export(
+        self,
+        agent: Optional[str] = None,
+        from_: Optional[str] = None,
+        to: Optional[str] = None,
+        identities: bool = False,
+    ) -> dict:
+        """A verification pack (§7) of the whole project, or of one agent; with *identities*, the
+        signed identity statements of the people it names (spec 1.3, §12.5)."""
+        q = {"agent": agent, "from": from_, "to": to, "identities": "true" if identities else None}
+        return self.request("GET", "/v1/export", query=q)
 
     def usage(self) -> dict:
         return self.request("GET", "/v1/usage")

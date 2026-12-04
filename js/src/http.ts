@@ -278,9 +278,12 @@ export class Client {
     return this.request("GET", `/v1/records/${encodeURIComponent(recordHash)}`);
   }
 
-  /** A verification pack (§7) of the whole project, or of one agent. */
-  export(agent?: string, from?: string, to?: string): Promise<any> {
-    return this.request("GET", "/v1/export", { query: { agent, from, to } });
+  /** A verification pack (§7) of the whole project, or of one agent; with `identities`, the
+   * signed identity statements of the people it names (spec 1.3, §12.5). */
+  export(agent?: string, from?: string, to?: string, identities = false): Promise<any> {
+    return this.request("GET", "/v1/export", {
+      query: { agent, from, to, identities: identities ? "true" : undefined },
+    });
   }
 
   usage(): Promise<{ period: string; used: number; quota: number | null; plan?: string }> {

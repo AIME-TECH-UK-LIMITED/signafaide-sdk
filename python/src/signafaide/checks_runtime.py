@@ -791,6 +791,32 @@ class ChecksState:
         h = self._list_held()
         return h[0] if h else None
 
+    def note_flagged(self, tool: str, matched: List[dict]) -> None:
+        """Spec 1.3 (§12.4): the tools whose definition the tool rules flag on this machine, with
+        the rules that matched (id and reason), for ``signafaide checks status``. Written only when
+        a tool's entry changes; a tool no longer flagged is taken out. Never sent anywhere."""
+        try:
+            p = self.home / "flagged.json"
+            try:
+                doc = json.loads(p.read_text())
+            except (OSError, ValueError):
+                doc = {}
+            out = doc if isinstance(doc, dict) else {}
+            rules = [{"id": m["id"], "reason": m["reason"]} for m in matched]
+            was = out.get(tool)
+            if not rules:
+                if was is None:
+                    return
+                del out[tool]
+            else:
+                if isinstance(was, dict) and was.get("rules") == rules:
+                    return
+                out[tool] = {"rules": rules, "at": now()}
+            p.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(p, json.dumps(out, indent=2, sort_keys=True) + "\n")
+        except OSError:
+            pass  # status only: a call never fails for this
+
     def _approved_path(self, agent: str) -> Path:
         return self.home / "approved" / f"{agent}.json"
 
@@ -1800,6 +1826,8 @@ class ChecksState:
                 if shown is not None
                 else None
             )
+            if shown is not None:
+                self.note_flagged(decl, tool_rules_hit)
             arg_f = C.argument_findings(args)
             fnd = C.decision_instruction_findings(definition, arg_f)
             if shown is not None or fnd["found"]:
@@ -2373,6 +2401,19 @@ class ChecksState:
             else "shared fingerprint list: none held"
         )
         lines.append(f"ruling timeout: {f.get('ruling_timeout_ms', C.RULING_TIMEOUT_MS)} ms")
+        # Spec 1.3 (§12.4): the tools the tool rules flag here, and which rules matched.
+        try:
+            flagged = json.loads((self.home / "flagged.json").read_text())
+        except (OSError, ValueError):
+            flagged = {}
+        for t in sorted(flagged) if isinstance(flagged, dict) else []:
+            rules = (flagged[t] or {}).get("rules") if isinstance(flagged[t], dict) else None
+            if rules:
+                lines.append(
+                    f"flagged tool {t}: "
+                    + "; ".join(f"{r['reason']} (rule {r['id']})" for r in rules)
+                    + "; approve it in the console when it is meant"
+                )
         from_console = sorted(rs["protect"]) if rs and isinstance(rs.get("protect"), dict) else []
         strict = sorted(set((self.strict_tools(real) if real is not None else []) + from_console))
         word = "protected tool"

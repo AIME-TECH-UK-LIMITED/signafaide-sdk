@@ -52,6 +52,7 @@ import {
   localRulesErrors,
   rulingErrors,
   approvalErrors,
+  identityErrors,
   stopErrors,
   HOLD_MS,
   type AgentChecks,
@@ -1085,7 +1086,8 @@ function packError(pack: any): string | null {
         k !== "service_pq_keys" &&
         k !== "batches" &&
         k !== "receipt_heads" &&
-        k !== "stops",
+        k !== "stops" &&
+        k !== "identities",
     )
     .sort();
   if (extra.length) return `unknown field \`${extra[0]}\``;
@@ -1095,6 +1097,7 @@ function packError(pack: any): string | null {
   if ("rule_sets" in pack && !Array.isArray(pack.rule_sets)) return "`rule_sets` must be a list";
   if ("local_rules" in pack && !Array.isArray(pack.local_rules)) return "`local_rules` must be a list";
   if ("stops" in pack && !Array.isArray(pack.stops)) return "`stops` must be a list";
+  if ("identities" in pack && !Array.isArray(pack.identities)) return "`identities` must be a list";
   if (pack.env !== "test" && pack.env !== "live") return "env must be test or live";
   if (!validProjectId(pack.project)) return "project is not a valid project id";
   if ("project_name" in pack) {
@@ -1305,7 +1308,7 @@ class Verifier {
   }
 
   private anyKey(
-    domain: "head" | "anchor" | "export" | "approval" | "stop",
+    domain: "head" | "anchor" | "export" | "approval" | "stop" | "identity",
     h: string,
     sig: string,
     at: unknown,
@@ -1315,7 +1318,7 @@ class Verifier {
 
   /** The kind of the signature when a key active at `at` and not revoked verifies it, else null. */
   private anyKeyKind(
-    domain: "head" | "anchor" | "export" | "approval" | "stop",
+    domain: "head" | "anchor" | "export" | "approval" | "stop" | "identity",
     h: string,
     sig: string,
     at: unknown,
@@ -1710,6 +1713,37 @@ class Verifier {
   /** Spec 1.3: a person's decision on a held call (§12.2), on the receipt of its decision, and the
    * emergency stop records (§12.3); each signed, and each said in the report. */
   private checkPeople(shipped: { label: string; r: any; h: string }[], acc: any): void {
+    // Spec 1.3 (§12.5): identity statements put a person's email beside the id; one that fails to
+    // verify is a failure, never shown.
+    const names = new Map<string, string>();
+    const ids: any[] = Array.isArray(this.x.pack?.identities) ? this.x.pack.identities : [];
+    ids.forEach((st, i) => {
+      const item = `identities[${i}]`;
+      acc.checked += 1;
+      if (
+        !st ||
+        typeof st !== "object" ||
+        Object.keys(st).length !== 2 ||
+        !("identity" in st) ||
+        typeof st.identity_sig !== "string"
+      )
+        return acc.fail(item, "an identities entry is {identity, identity_sig}");
+      const s = st.identity;
+      const err = identityErrors(s);
+      if (err) return acc.fail(item, err);
+      if (s.project !== this.x.pack.project)
+        return acc.fail(item, "the identity statement names another project than the pack");
+      if (!this.anyKey("identity", hashJson(s), st.identity_sig, s.issued_at))
+        return acc.fail(item, `identity_sig does not verify with a service key active at ${s.issued_at}`);
+      if (names.has(s.user_id) && names.get(s.user_id) !== s.email)
+        acc.fail(item, `two identity statements name ${s.user_id} with different emails`);
+      else names.set(s.user_id, s.email);
+    });
+    const named = new Set<string>();
+    const who = (by: any): string => {
+      named.add(by.person);
+      return names.has(by.person) ? `${by.person} ${names.get(by.person)} (${by.role})` : `${by.person} (${by.role})`;
+    };
     for (const { label, r } of shipped) {
       const rc = r.receipt;
       const item = `approval on ${label}`;
@@ -1747,7 +1781,7 @@ class Verifier {
         acc.fail(item, "the approval's time is not within HOLD_MS (15 minutes) of the held ruling");
       else
         this.people.push(
-          `held call ${a.decision === "approve" ? "approved" : "rejected"} by ${a.by.person} (${a.by.role}) at ${a.time}: ${label}`,
+          `held call ${a.decision === "approve" ? "approved" : "rejected"} by ${who(a.by)} at ${a.time}: ${label}`,
         );
     }
     const stops: any[] = Array.isArray(this.x.pack?.stops) ? this.x.pack.stops : [];
@@ -1770,10 +1804,11 @@ class Verifier {
       if (!this.anyKey("stop", hashJson(s), st.stop_sig, s.time))
         return acc.fail(item, `stop_sig does not verify with a service key active at ${s.time}`);
       const whom = s.agent !== null ? `agent ${s.agent}` : "the project";
-      this.people.push(
-        `emergency stop ${s.stop ? "on" : "lifted"} for ${whom} by ${s.by.person} (${s.by.role}) at ${s.time}`,
-      );
+      this.people.push(`emergency stop ${s.stop ? "on" : "lifted"} for ${whom} by ${who(s.by)} at ${s.time}`);
     });
+    // A statement for a person no approval or stop record of the pack names is not used: it fails.
+    for (const uid of [...names.keys()].filter((u) => !named.has(u)).sort())
+      acc.fail("identities", `an identity statement names ${uid}, whom no approval or stop record of the pack names`);
   }
 
   // 7

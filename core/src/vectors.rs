@@ -687,6 +687,7 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
         rule_sets: None,
         local_rules: None,
         stops: None,
+        identities: None,
         export_sig: String::new(),
     })
     .unwrap();
@@ -1020,6 +1021,8 @@ pub fn tampered_packs() -> Vec<(&'static str, &'static str, Value, Inputs)> {
         ("batch_sig", "a ruling was changed to block after the witness signed it", checks_vectors::checks_pack(PackTamper::RulingChanged), none()),
         ("batch_sig", "spec 1.3: a person's approval of a held call was changed to a rejection after the witness signed it", checks_vectors::checks_pack(PackTamper::HeldApprovalChanged), none()),
         ("head_sig", "spec 1.3: an emergency stop record was dropped from the pack after the export was signed", checks_vectors::checks_pack(PackTamper::HeldStopDropped), none()),
+        ("batch_sig", "spec 1.3: an identity statement's email was changed after the witness signed it", checks_vectors::checks_pack(PackTamper::HeldIdentityBadSig), none()),
+        ("batch_sig", "spec 1.3: an identity statement names a person no approval or stop record of the pack names", checks_vectors::checks_pack(PackTamper::HeldIdentityMismatch), none()),
         ("batch_sig", "a ruling was copied onto the receipt of the outcome, which did not ask for one", {
             let mut p = checks_vectors::checks_pack(PackTamper::Valid);
             let (g, sig) = (p["records"][0]["receipt"]["ruling"].clone(), p["records"][0]["receipt"]["ruling_sig"].clone());
@@ -1272,6 +1275,7 @@ pub fn variants() -> Vec<(&'static str, Value, Inputs)> {
         ("spec 1.1: the local rules the decision names, added by the client, shown in words", checks_vectors::checks_pack(PackTamper::LocalRules), none()),
         ("spec 1.1: rule set version 3 with On and Calibrating rules and an exception; the ruling names a Calibrating rule that would have blocked", checks_vectors::checks_pack(PackTamper::Calibrating), none()),
         ("spec 1.3: a call held by rule set version 3, approved by a person, its outcome (approved), and the project's emergency stop records", checks_vectors::checks_pack(PackTamper::Held), none()),
+        ("spec 1.3: the held pack with identity statements: the report names each person's email beside the id", checks_vectors::checks_pack(PackTamper::HeldIdentities), none()),
     ];
     out.extend(hybrid_variants());
     out

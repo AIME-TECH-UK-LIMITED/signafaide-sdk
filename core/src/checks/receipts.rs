@@ -198,6 +198,38 @@ pub fn validate_approval(a: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether an identity statement follows §12.5 field by field: `{user_id, email, project,
+/// issued_at}`.
+pub fn validate_identity(s: &Value) -> Result<(), String> {
+    let o = s.as_object().ok_or("an identity statement is an object")?;
+    exact(
+        o,
+        &["user_id", "email", "project", "issued_at"],
+        "the identity statement",
+    )?;
+    if !by_ok(&json!({"person": o["user_id"], "role": "admin"})) {
+        return Err("the identity statement's user_id is usr_ and a decimal number".into());
+    }
+    let email_ok = o["email"].as_str().is_some_and(|e| {
+        let n = e.chars().count();
+        (3..=254).contains(&n)
+            && e.split('@').count() == 2
+            && !e.starts_with('@')
+            && !e.ends_with('@')
+            && !e.chars().any(|c| c.is_control() || c == ' ')
+    });
+    if !email_ok {
+        return Err("the identity statement's email is an email address".into());
+    }
+    if !o["project"].as_str().is_some_and(valid_project_id) {
+        return Err("the identity statement names a project".into());
+    }
+    if !time_ok(&o["issued_at"]) {
+        return Err("the identity statement's issued_at is a protocol time".into());
+    }
+    Ok(())
+}
+
 /// Whether a stop record follows §12.3 field by field.
 pub fn validate_stop(s: &Value) -> Result<(), String> {
     let o = s.as_object().ok_or("a stop record is an object")?;

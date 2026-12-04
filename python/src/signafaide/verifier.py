@@ -33,6 +33,7 @@ from .checks import (
     local_rules_errors,
     ruling_errors,
     approval_errors,
+    identity_errors,
     stop_errors,
     HOLD_MS,
 )
@@ -734,6 +735,7 @@ def verify_pack(
     v.rule_sets = pack.get("rule_sets")
     v.local_rules = pack.get("local_rules")
     v.stops = pack.get("stops")
+    v.identities = pack.get("identities")
     # 1.2: a /2 pack's receipts name their shared batch and head (§7); each record is checked
     # with its full receipt.
     records, v.unresolved = full_records(pack)
@@ -920,7 +922,16 @@ def _pack_errors(pack: Any) -> Optional[str]:
     extra = sorted(
         set(pack)
         - set(fields)
-        - {"project_name", "rule_sets", "local_rules", "service_pq_keys", "batches", "receipt_heads", "stops"}
+        - {
+            "project_name",
+            "rule_sets",
+            "local_rules",
+            "service_pq_keys",
+            "batches",
+            "receipt_heads",
+            "stops",
+            "identities",
+        }
     )
     if extra:
         return f"unknown field `{extra[0]}`"
@@ -944,6 +955,8 @@ def _pack_errors(pack: Any) -> Optional[str]:
         return "`local_rules` must be a list"
     if "stops" in pack and not isinstance(pack["stops"], list):
         return "`stops` must be a list"
+    if "identities" in pack and not isinstance(pack["identities"], list):
+        return "`identities` must be a list"
     if pack["env"] not in ("test", "live"):
         return "env must be test or live"
     if not valid_project_id(pack["project"]):
@@ -1169,6 +1182,8 @@ class _Verifier:
     local_rules: Optional[list] = None
     #: Spec 1.3 (§12.3): the pack's stop records; ``people`` what the approvals and stops say.
     stops: Optional[list] = None
+    #: Spec 1.3 (§12.5): identity statements, when the person exporting asked for them.
+    identities: Optional[list] = None
 
     def __init__(
         self,
@@ -1638,7 +1653,41 @@ class _Verifier:
 
     def _people(self, shipped: list, acc: Any) -> None:
         """Spec 1.3: a person's decision on a held call (§12.2), on the receipt of its decision,
-        and the emergency stop records (§12.3); each signed, and each said in the report."""
+        and the emergency stop records (§12.3); each signed, and each said in the report. Identity
+        statements (§12.5) put a person's email beside the id; one that fails to verify fails."""
+        names: Dict[str, str] = {}
+        for i, st in enumerate(self.identities or []):
+            item = f"identities[{i}]"
+            acc.checked += 1
+            if (
+                not isinstance(st, dict)
+                or set(st) != {"identity", "identity_sig"}
+                or not isinstance(st["identity_sig"], str)
+            ):
+                acc.fail(item, "an identities entry is {identity, identity_sig}")
+                continue
+            s = st["identity"]
+            err = identity_errors(s)
+            if err:
+                acc.fail(item, err)
+                continue
+            if s["project"] != self.project:
+                acc.fail(item, "the identity statement names another project than the pack")
+                continue
+            if not self.any_key("identity", hash_json(s), st["identity_sig"], s["issued_at"]):
+                acc.fail(item, f"identity_sig does not verify with a service key active at {s['issued_at']}")
+                continue
+            if s["user_id"] in names and names[s["user_id"]] != s["email"]:
+                acc.fail(item, f"two identity statements name {s['user_id']} with different emails")
+            else:
+                names[s["user_id"]] = s["email"]
+        named: set = set()
+
+        def who(by: dict) -> str:
+            p, role = by["person"], by["role"]
+            named.add(p)
+            return f"{p} {names[p]} ({role})" if p in names else f"{p} ({role})"
+
         for label, r, _h in shipped:
             rc = r["receipt"]
             item = f"approval on {label}"
@@ -1675,7 +1724,7 @@ class _Verifier:
                 acc.fail(item, "the approval's time is not within HOLD_MS (15 minutes) of the held ruling")
             else:
                 verb = "approved" if a["decision"] == "approve" else "rejected"
-                self.people.append(f"held call {verb} by {a['by']['person']} ({a['by']['role']}) at {at}: {label}")
+                self.people.append(f"held call {verb} by {who(a['by'])} at {at}: {label}")
         for i, st in enumerate(self.stops or []):
             item = f"stops[{i}]"
             acc.checked += 1
@@ -1694,8 +1743,12 @@ class _Verifier:
                 continue
             whom = f"agent {s['agent']}" if s["agent"] is not None else "the project"
             self.people.append(
-                f"emergency stop {'on' if s['stop'] else 'lifted'} for {whom} by {s['by']['person']} "
-                f"({s['by']['role']}) at {s['time']}"
+                f"emergency stop {'on' if s['stop'] else 'lifted'} for {whom} by {who(s['by'])} at {s['time']}"
+            )
+        # A statement for a person no approval or stop record of the pack names is not used: it fails.
+        for uid in sorted(u for u in names if u not in named):
+            acc.fail(
+                "identities", f"an identity statement names {uid}, whom no approval or stop record of the pack names"
             )
 
     # 7

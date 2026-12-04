@@ -65,6 +65,8 @@ pub enum Domain {
     Approval,
     /// Spec 1.3: an emergency stop switched on or off (§12.3).
     Stop,
+    /// Spec 1.3: who a person id names, for an export that asks for it (§12.5).
+    Identity,
 }
 
 impl Domain {
@@ -85,6 +87,7 @@ impl Domain {
             Domain::CheckReceipt => "check_receipt",
             Domain::Approval => "approval",
             Domain::Stop => "stop",
+            Domain::Identity => "identity",
         }
     }
 }

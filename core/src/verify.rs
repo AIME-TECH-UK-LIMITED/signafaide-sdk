@@ -913,6 +913,66 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         }
     }
 
+    // Spec 1.3 (§12.5): identity statements the person exporting asked for: each signed, of this
+    // project, one email per person id. A statement that does not verify fails; it is never used.
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    for (i, st) in pack.identities.iter().flatten().enumerate() {
+        let item = format!("identities[{i}]");
+        acc[5].checked += 1;
+        let shape = st.as_object().is_some_and(|o| {
+            o.len() == 2 && o.contains_key("identity") && o.get("identity_sig").is_some_and(Value::is_string)
+        });
+        if !shape {
+            acc[5].fail(&item, "an identities entry is {identity, identity_sig}");
+            continue;
+        }
+        let s = &st["identity"];
+        if let Err(e) = crate::checks::receipts::validate_identity(s) {
+            acc[5].fail(&item, e);
+            continue;
+        }
+        if s["project"].as_str() != Some(pack.project.as_str()) {
+            acc[5].fail(&item, "the identity statement names another project than the pack");
+            continue;
+        }
+        let at = s["issued_at"].as_str().unwrap_or_default();
+        let signed = crate::hash::hash_json(s).is_ok_and(|h| {
+            keys.any(
+                Domain::Identity,
+                &h,
+                st["identity_sig"].as_str().unwrap_or_default(),
+                at,
+            )
+        });
+        if !signed {
+            acc[5].fail(
+                &item,
+                format!("identity_sig does not verify with a service key active at {at}"),
+            );
+            continue;
+        }
+        let uid = s["user_id"].as_str().unwrap_or_default().to_string();
+        let email = s["email"].as_str().unwrap_or_default().to_string();
+        match names.get(&uid) {
+            Some(e) if *e != email => acc[5].fail(
+                &item,
+                format!("two identity statements name {uid} with different emails"),
+            ),
+            _ => {
+                names.insert(uid, email);
+            }
+        }
+    }
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    let mut who = |by: &Value| -> String {
+        let p = by["person"].as_str().unwrap_or_default();
+        named.insert(p.to_string());
+        let role = by["role"].as_str().unwrap_or_default();
+        match names.get(p) {
+            Some(e) => format!("{p} {e} ({role})"),
+            None => format!("{p} ({role})"),
+        }
+    };
     // Spec 1.3 (§12.2): a person's decision on a held call, on the receipt of its decision.
     let mut people: Vec<String> = Vec::new();
     for x in &recs {
@@ -963,11 +1023,7 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
             .and_then(|t| crate::time::parse(t).ok());
         match (held_at, crate::time::parse(at)) {
             (Some(h), Ok(t)) if t >= h && t <= h + crate::checks::receipts::HOLD_MS => {
-                let who = format!(
-                    "{} ({})",
-                    a["by"]["person"].as_str().unwrap_or_default(),
-                    a["by"]["role"].as_str().unwrap_or_default()
-                );
+                let who = who(&a["by"]);
                 let verb = if a["decision"] == "approve" {
                     "approved"
                 } else {
@@ -1018,12 +1074,18 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
             Some(a) => format!("agent {a}"),
             None => "the project".to_string(),
         };
+        let by = who(&s["by"]);
         people.push(format!(
-            "emergency stop {} for {whom} by {} ({}) at {at}",
-            if s["stop"] == true { "on" } else { "lifted" },
-            s["by"]["person"].as_str().unwrap_or_default(),
-            s["by"]["role"].as_str().unwrap_or_default()
+            "emergency stop {} for {whom} by {by} at {at}",
+            if s["stop"] == true { "on" } else { "lifted" }
         ));
+    }
+    // A statement for a person no approval or stop record of the pack names is not used: it fails.
+    for uid in names.keys().filter(|u| !named.contains(*u)) {
+        acc[5].fail(
+            "identities",
+            format!("an identity statement names {uid}, whom no approval or stop record of the pack names"),
+        );
     }
 
     // 7. batch chain: links, and server_time never going back

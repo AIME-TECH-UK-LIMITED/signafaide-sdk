@@ -651,7 +651,7 @@ fn time_clamp_vectors() {
 fn every_tampered_pack_fails_at_its_check() {
     let v = vectors();
     let tampered = v["tampered"].as_array().unwrap();
-    assert_eq!(tampered.len(), 84, "one tampered pack per rule");
+    assert_eq!(tampered.len(), 86, "one tampered pack per rule");
     for id in v["check_ids"].as_array().unwrap() {
         assert!(tampered.iter().any(|t| t["check"] == *id), "no tampered pack for {id}");
     }
@@ -1723,6 +1723,12 @@ fn receipts_section_from_the_file() {
     for a in r["approvals"]["invalid"].as_array().unwrap() {
         assert!(rc::validate_approval(&a["value"]).is_err(), "{}", a["name"]);
     }
+    for s in r["identities"]["valid"].as_array().unwrap() {
+        rc::validate_identity(&s["identity"]).unwrap();
+    }
+    for s in r["identities"]["invalid"].as_array().unwrap() {
+        assert!(rc::validate_identity(&s["value"]).is_err(), "{}", s["name"]);
+    }
     for s in r["stops"]["valid"].as_array().unwrap() {
         rc::validate_stop(&s["stop"]).unwrap();
     }
@@ -1745,6 +1751,7 @@ fn receipts_section_from_the_file() {
         let d = match s["domain"].as_str().unwrap() {
             "check_receipt" => Domain::CheckReceipt,
             "approval" => Domain::Approval,
+            "identity" => Domain::Identity,
             _ => Domain::Stop,
         };
         let h = Hash::from_hex(s["hash"].as_str().unwrap()).unwrap();

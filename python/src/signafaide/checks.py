@@ -12,6 +12,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import re
+import unicodedata
 import socket
 import urllib.parse
 from typing import Any, Callable, Iterable, List, Optional, Sequence, Tuple
@@ -2361,6 +2362,30 @@ def approval_errors(a: Any) -> Optional[str]:
         return "the approval's by is {person: usr_<id>, role: owner, admin or developer}"
     if not _valid_time(a["time"]):
         return "the approval's time is a protocol time"
+    return None
+
+
+def identity_errors(st: Any) -> Optional[str]:
+    """Whether an identity statement follows §12.5 field by field: ``{user_id, email, project, issued_at}``."""
+    keys = {"user_id", "email", "project", "issued_at"}
+    if not isinstance(st, dict) or set(st) != keys:
+        return "the identity statement's fields are " + ", ".join(sorted(keys))
+    if not (isinstance(st["user_id"], str) and re.fullmatch(r"usr_[1-9][0-9]{0,15}", st["user_id"])):
+        return "the identity statement's user_id is usr_ and a decimal number"
+    e = st["email"]
+    if not (
+        isinstance(e, str)
+        and 3 <= len(e) <= 254
+        and e.count("@") == 1
+        and not e.startswith("@")
+        and not e.endswith("@")
+        and not any(c == " " or unicodedata.category(c) == "Cc" for c in e)
+    ):
+        return "the identity statement's email is an email address"
+    if not (isinstance(st["project"], str) and PROJECT_RE.match(st["project"])):
+        return "the identity statement names a project"
+    if not _valid_time(st["issued_at"]):
+        return "the identity statement's issued_at is a protocol time"
     return None
 
 

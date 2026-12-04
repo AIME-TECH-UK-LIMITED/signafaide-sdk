@@ -761,6 +761,11 @@ pub struct Pack {
     /// order; present only when there is one. Bound by the export statement's `stops`.
     #[serde(default, deserialize_with = "some", skip_serializing_if = "Option::is_none")]
     pub stops: Option<Vec<Value>>,
+    /// Spec 1.3 (§12.5): identity statements, `{identity, identity_sig}`, present only when the
+    /// person exporting asked for them; each names the email of a person id the pack's approvals
+    /// and stop records use. Signed by the service, not bound by the export statement.
+    #[serde(default, deserialize_with = "some", skip_serializing_if = "Option::is_none")]
+    pub identities: Option<Vec<Value>>,
     /// The service's signature (domain `export`) over the export statement (§7).
     pub export_sig: String,
 }

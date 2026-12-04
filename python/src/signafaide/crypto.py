@@ -38,6 +38,7 @@ DOMAINS = (
     "check_receipt",
     "approval",
     "stop",
+    "identity",
 )
 HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
 SALT_RE = re.compile(r"\A[0-9a-f]{32}\Z")

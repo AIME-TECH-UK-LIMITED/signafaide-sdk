@@ -511,6 +511,11 @@ def _export_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--from", dest="from_", help="RFC 3339 start time")
     p.add_argument("--to", help="RFC 3339 end time")
     p.add_argument(
+        "--identities",
+        action="store_true",
+        help="include signed identity statements: the emails of the people who approved held calls or switched the emergency stop",
+    )
+    p.add_argument(
         "-o", "--output", help="output file (default: <project>-pack.json, or <agent>-pack.json with --agent)"
     )
 
@@ -524,7 +529,8 @@ def cmd_export(a: argparse.Namespace) -> int:
     rec = _recorder()
     agent = a.agent
     try:
-        pack = rec.client(timeout=60).export(agent, a.from_, a.to)
+        # --identities: the emails of the people who approved held calls or switched the stop (§12.5).
+        pack = rec.client(timeout=60).export(agent, a.from_, a.to, identities=bool(getattr(a, "identities", False)))
     except SignafaideError:
         rec.event("export")
         raise

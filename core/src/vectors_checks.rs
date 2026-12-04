@@ -2707,6 +2707,19 @@ pub enum PackTamper {
     HeldApprovalChanged,
     /// Spec 1.3: a stop record was dropped after the export was signed (the export statement).
     HeldStopDropped,
+    /// Spec 1.3 (§12.5): the held pack with identity statements for both people it names.
+    HeldIdentities,
+    /// Spec 1.3: an identity statement's email changed after the witness signed it.
+    HeldIdentityBadSig,
+    /// Spec 1.3: an identity statement for a person no approval or stop record names.
+    HeldIdentityMismatch,
+}
+
+/// Spec 1.3 (§12.5): `{identity, identity_sig}` for a person of the held pack, signed by the witness.
+pub fn identity_statement(user_id: &str, email: &str) -> Value {
+    let st = json!({"user_id": user_id, "email": email, "project": PROJECT, "issued_at": "2026-11-17T11:59:00.000Z"});
+    crate::checks::receipts::validate_identity(&st).unwrap();
+    json!({"identity": st, "identity_sig": service_key().sign(Domain::Identity, &hash_json(&st).unwrap())})
 }
 
 /// The approval's arguments salt and the time a person decided (§12.2), in the held pack.
@@ -2763,7 +2776,12 @@ pub fn checks_pack(tamper: PackTamper) -> Value {
     let Docs { v2, .. } = docs();
     let held = matches!(
         tamper,
-        PackTamper::Held | PackTamper::HeldApprovalChanged | PackTamper::HeldStopDropped
+        PackTamper::Held
+            | PackTamper::HeldApprovalChanged
+            | PackTamper::HeldStopDropped
+            | PackTamper::HeldIdentities
+            | PackTamper::HeldIdentityBadSig
+            | PackTamper::HeldIdentityMismatch
     );
     let v2 = if tamper == PackTamper::Calibrating {
         docs_1_1().0
@@ -2930,6 +2948,23 @@ pub fn checks_pack(tamper: PackTamper) -> Value {
     super::sign_export(&mut pack);
     if tamper == PackTamper::HeldStopDropped {
         pack["stops"].as_array_mut().unwrap().remove(1);
+    }
+    // Spec 1.3 (§12.5): identity statements are signed on their own, outside the export statement.
+    if matches!(
+        tamper,
+        PackTamper::HeldIdentities | PackTamper::HeldIdentityBadSig | PackTamper::HeldIdentityMismatch
+    ) {
+        let mut ids = vec![
+            identity_statement("usr_42", "approver@payouts.example"),
+            identity_statement("usr_7", "ops@payouts.example"),
+        ];
+        if tamper == PackTamper::HeldIdentityBadSig {
+            ids[0]["identity"]["email"] = json!("someone-else@payouts.example");
+        }
+        if tamper == PackTamper::HeldIdentityMismatch {
+            ids.push(identity_statement("usr_99", "stranger@payouts.example"));
+        }
+        pack["identities"] = json!(ids);
     }
     // The local rules are added by the client that holds them, after the service signed the
     // export: the agent-signed checks.rules hash binds them (§7, spec 1.1).
@@ -3990,7 +4025,7 @@ pub fn receipts_section() -> Value {
         json!({"check_receipt_ms": rc::CHECK_RECEIPT_MS, "hold_ms": rc::HOLD_MS,
                "max_clock_skew_ms": rc::MAX_CLOCK_SKEW_MS, "mcp_meta_key": rc::MCP_META_KEY, "reasons": rc::REASONS}),
     );
-    let doms = [Domain::CheckReceipt, Domain::Approval, Domain::Stop];
+    let doms = [Domain::CheckReceipt, Domain::Approval, Domain::Stop, Domain::Identity];
     v.insert(
         "signatures".into(),
         json!(doms
@@ -4341,6 +4376,35 @@ pub fn receipts_section() -> Value {
         "approvals".into(),
         json!({"valid": [approval.clone()], "approval_hash": hj(&approval), "approval_sig": pack["records"][0]["receipt"]["approval_sig"],
                "invalid": errs(invalid_approvals, rc::validate_approval)}),
+    );
+    let id_ok = identity_statement("usr_42", "approver@payouts.example");
+    let bad_id = |f: &dyn Fn(&mut Value)| {
+        let mut s = id_ok["identity"].clone();
+        f(&mut s);
+        s
+    };
+    let invalid_ids = vec![
+        (
+            "user_id is not usr_ and a number",
+            bad_id(&|s| s["user_id"] = json!("42")),
+        ),
+        (
+            "email is not an email address",
+            bad_id(&|s| s["email"] = json!("not an email")),
+        ),
+        (
+            "a field the statement does not have",
+            bad_id(&|s| s["name"] = json!("A Person")),
+        ),
+        (
+            "issued_at is not a protocol time",
+            bad_id(&|s| s["issued_at"] = json!("yesterday")),
+        ),
+    ];
+    v.insert(
+        "identities".into(),
+        json!({"about": "SPEC 12.5: identity statements, as an export holds them when the person exporting asks; the held pack with them is a variant, and the tampered packs hold one with a bad signature and one for a person the pack does not name.",
+               "valid": [id_ok], "invalid": errs(invalid_ids, rc::validate_identity)}),
     );
     v.insert(
         "stops".into(),
