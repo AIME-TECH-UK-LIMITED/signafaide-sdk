@@ -88,7 +88,7 @@ const LOCAL_TOOLS = `## MCP tools
 /** The rules section (spec 1.1, §8); the plugin has no local MCP server, so it names commands. */
 function checksSection(plugin: boolean): string {
   const read = plugin
-    ? "`signafaide status` shows each tool's rules (\"1 of 3 rules On, 2 Calibrating\"), `signafaide verify` prints `tool-call checks:` and `rules:` lines, and `signafaide check <tool> <field>=<value>...` what a call would meet. One record's ruling is explained by the `signafaide_explain_ruling` tool of the local MCP server, which the user can add by running `signafaide agent setup` in their own terminal; do not run it yourself, because it changes CLAUDE.md and the MCP configuration."
+    ? '`signafaide status` shows each tool\'s rules ("1 of 3 rules On, 2 Calibrating"), `signafaide verify` prints `tool-call checks:` and `rules:` lines, and `signafaide check <tool> <field>=<value>...` what a call would meet.'
     : "`signafaide_explain_ruling` with a record hash from `signafaide_records` gives the ruling, its basis, the rules in words, the rule set version, the fields not sent and how to allow the call; `signafaide_show_rules` shows the rules held with their state.";
   return `## Rules, Calibrating and On
 
