@@ -111,14 +111,10 @@ Run these in the project folder (\`npx signafaide <command>\` in a TypeScript pr
 - \`flush\` sends the waiting records once an API key exists, and does nothing without one.
 - \`init\` creates the external sandbox and from then on sends record hashes to the witness. It is the user's to run, as above: it accepts the Terms (https://signafaide.co.uk/legal/terms) and the Privacy notice (https://signafaide.co.uk/legal/privacy).
 - \`claim\` prints the link the user opens to claim the sandbox. Show it to the user; do not open it yourself.
-
-## MCP tools
-
-The plugin's \`signafaide\` MCP server is hosted (https://api.signafaide.co.uk/mcp). It reads nothing on this machine, needs no account and changes nothing. \`signafaide_quickstart\` gives the install command and code for a language and framework, \`signafaide_explain_error\` explains an error code, \`signafaide_check_auditor_link\` checks an auditor link, \`signafaide_verify_pack\` verifies a verification pack sent to it, and \`signafaide_service_keys\` gives the service's public keys. Recording and checking the project's own records use the commands above, on this machine.
 `;
 
 /** The skill text. `url`: the witness `agent setup --url` was given (a self-hosted witness). */
-/** `plugin`: the Claude Code plugin, which has the hosted MCP server and runs the command line instead of the local MCP server. */
+/** `plugin`: the Claude Code plugin, a skill only: it runs the command line instead of the local MCP server. */
 export function skillBody(url?: string, plugin = false): string {
   const witness = url
     ? `Once a person opts in, records go to the witness at \`${url}\` (set as \`SIGNAFAIDE_URL\` for the MCP server; the SDK reads it from the environment or \`.env\`).`
@@ -183,7 +179,7 @@ export function claudeSkill(url?: string): string {
   return `---\nname: ${SKILL_NAME}\ndescription: ${SKILL_DESCRIPTION}\n---\n\n${skillBody(url)}`;
 }
 
-/** SKILL.md for the Claude Code plugin: the command line, and the hosted MCP server. */
+/** SKILL.md for the Claude Code plugin: a skill only, using the command line. */
 export function pluginSkill(): string {
   return `---\nname: ${SKILL_NAME}\ndescription: ${SKILL_DESCRIPTION}\n---\n\n${skillBody(undefined, true)}`;
 }

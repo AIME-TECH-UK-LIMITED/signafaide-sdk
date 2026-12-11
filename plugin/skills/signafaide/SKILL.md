@@ -71,7 +71,3 @@ Run these in the project folder (`npx signafaide <command>` in a TypeScript proj
 - `flush` sends the waiting records once an API key exists, and does nothing without one.
 - `init` creates the external sandbox and from then on sends record hashes to the witness. It is the user's to run, as above: it accepts the Terms (https://signafaide.co.uk/legal/terms) and the Privacy notice (https://signafaide.co.uk/legal/privacy).
 - `claim` prints the link the user opens to claim the sandbox. Show it to the user; do not open it yourself.
-
-## MCP tools
-
-The plugin's `signafaide` MCP server is hosted (https://api.signafaide.co.uk/mcp). It reads nothing on this machine, needs no account and changes nothing. `signafaide_quickstart` gives the install command and code for a language and framework, `signafaide_explain_error` explains an error code, `signafaide_check_auditor_link` checks an auditor link, `signafaide_verify_pack` verifies a verification pack sent to it, and `signafaide_service_keys` gives the service's public keys. Recording and checking the project's own records use the commands above, on this machine.
