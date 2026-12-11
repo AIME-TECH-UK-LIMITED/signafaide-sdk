@@ -6,6 +6,7 @@ Records and packs written by a version verify with that version and later ones, 
 
 ## Unreleased
 
+- The Claude Code plugin (0.7.1) is the skill only: it no longer includes the hosted MCP server, so installing it connects Claude to nothing. The hosted MCP server (`https://api.signafaide.co.uk/mcp`) is unchanged and can still be added by hand; the local MCP server from `signafaide agent setup` is unchanged.
 - TypeScript verifier: an agent-keys document or pack whose `format` is not a string (for example an object with a broken `toString`) is refused with its usual message instead of crashing with a TypeError. Found by the new fuzz test.
 - The GitHub Action's default version is 0.7.0 (it said 0.6.0 in this repository's copy; the published action v0.7.0 was already right), and the release check now covers it.
 
@@ -117,18 +118,21 @@ Spec stays 1.1; records do not change. The new standalone `signafaide-verify` pa
 Spec stays 1.1; records do not change.
 
 ### Added
+
 - Rule sets gain an optional `protect` map (`{"<tool>": {"fail": "closed" | "open"}}`), written by the console's Protect button.
 - A tool protected from the console behaves as with `signafaide protect` or `protect: true`: a ruling before each call, all local checks On.
 - Clients pick up console protection at start and on the 60 s rule fetch; a process's first call waits up to 300 ms for it.
 - Strict decisions carry `meta.protected_by` (`code`, `checks_file`, `console`); `status`, `prove` and the verifiers say where protection comes from.
 
 ### Changed
+
 - Console protection approves no field: `checks status` says which field to approve with `signafaide pull`.
 - Breaking: a client before 0.5.2 refuses a rule set version with `protect` and protects nothing from the console. Upgrade before using Protect.
 
 ## v0.5.1 (2026-11-18)
 
 ### Changed
+
 - `protect --yes` without a terminal saves a default Calibrating rule for every risky tool and lists each rule it saved.
 - Breaking: a tool wrapped with `protect()` or `@signafaide.protect` runs every local check On and asks for a ruling, even without a checks file; with no key it is refused. `record()`-only tools are unchanged.
 - Default rules from `protect --yes`: a tool that pays blocks above 1000 (with an amount field) or 5 calls a minute; delete, run, push or config tools above 5 calls a minute; send tools above 20.
@@ -137,6 +141,7 @@ Spec stays 1.1; records do not change.
 - `https://signafaide.co.uk` and `https://api.signafaide.co.uk` are treated as the same hosted witness.
 
 ### Fixed
+
 - When a proxy or network policy blocks the witness, errors and `flush` say which hosts to allow, and protected calls stop retrying.
 - The TypeScript transport honours `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`.
 - State files are written atomically, so concurrent first calls never read a half-written key.
@@ -147,6 +152,7 @@ Spec stays 1.1; records do not change.
 Spec 1.1. The record envelope is unchanged.
 
 ### Added
+
 - `signafaide protect` finds tools that pay, delete or send, writes the wrapping code and a checks file, and sets a rule for each.
 - Rules have a state: On blocks, Calibrating only notes. New rules start Calibrating. Rules can list exceptions. Checks file format `signafaide-checks/2`.
 - `signafaide prove` makes an auditor link or a pack; also `check`, `pull`, `start-fresh`, `rules publish`, and `login` / `logout` / `whoami`.
@@ -155,12 +161,14 @@ Spec 1.1. The record envelope is unchanged.
 - Agent notes for AGENTS.md / CLAUDE.md, team-wide instruction files in `agents/team/`, and starter projects in `templates/`.
 
 ### Changed
+
 - Breaking: a v0.4.0 verifier cannot check 1.1 records or packs, and a v0.4.0 SDK refuses 1.1 rule sets, so a project using 1.1 rules needs v0.5.0 on every machine. Records and packs from v0.4.0 and earlier still verify.
 - A possible hidden instruction is a note (`possible_hidden_instruction`) and never blocks; callers get it through `onNote` / `on_note`, `notes(result)` and the gateway's `_meta`.
 - A blocked protected call raises `SignafaideBlocked`.
 - `langchain-signafaide` 0.1.2 accepts `signafaide>=0.4,<1` and checks tool descriptions and schemas.
 
 ### Fixed
+
 - Security: sign-in, `rules publish` and `protect` never take the witness from `.env`; sign-in checks the verification address; the browser opens only a checked http(s) address, without a shell; sessions go only to their own witness and are kept in the credential store; seed phrases are matched as whole phrases with their checksum.
 
 ## v0.4.0 (2026-11-17)
@@ -168,6 +176,7 @@ Spec 1.1. The record envelope is unchanged.
 Tool-call checks (spec sections 8, 10 and 11).
 
 ### Added
+
 - Each tool call can be checked before it runs (secrets, data leaving, changed tools, known-harmful fingerprints, hidden instructions); results are signed.
 - `init` and `agent setup` write a checks file in watch mode; strictness is chosen per tool, and a strict call waits for the witness's ruling.
 - Signed rule sets with a shared rule language, fetched every 60 s, plus a signed shared list of harmful tool fingerprints.
@@ -176,14 +185,17 @@ Tool-call checks (spec sections 8, 10 and 11).
 - The gateway checks every `tools/call` and fingerprints `tools/list`; the OpenTelemetry processor writes checks in watch mode.
 
 ### Changed
+
 - Breaking: records with `checks`, rulings or rule sets need a v0.4.0 verifier. `python-langchain` 0.1.1 needs `signafaide>=0.4.0,<0.5`.
 
 ### Fixed
+
 - Security: witness public keys are pinned in the SDKs, and a strict call fails closed at a cold start.
 
 ## v0.3.5 (2026-11-16)
 
 ### Fixed
+
 - OpenTelemetry: a span that arrives after its call ended (LangSmith) no longer gives a duplicate record when the tool is also wrapped.
 - Python: the sampling note is also written when the first decision is written at span end.
 - Tool arguments and results are also read from `gen_ai.prompt` and `gen_ai.completion` (LangSmith spans).
@@ -193,6 +205,7 @@ Tool-call checks (spec sections 8, 10 and 11).
 Spec gains four reserved note names (§2.7).
 
 ### Added
+
 - `SignafaideSpanProcessor` (Python `signafaide.otel`, TypeScript `signafaide/otel`) records tool-call spans as signed records with no tool wrapping.
 - It reads the OpenTelemetry GenAI, OpenInference and OpenLLMetry conventions; OpenTelemetry stays an optional dependency.
 - Records made from spans say so in signed data, including whether the decision was written before or after the tool ran.
@@ -202,20 +215,24 @@ Spec gains four reserved note names (§2.7).
 ## v0.3.3 (2026-11-16)
 
 ### Added
+
 - MCP tool `signafaide_records`: lists and searches local records by agent, time window or hash (metadata only).
 - MCP tool `signafaide_flush`: sends waiting records now, as `signafaide flush` does.
 
 ### Changed
+
 - Every MCP tool carries annotations (read-only, destructive, idempotent, open-world); tool descriptions are clearer.
 
 ## v0.3.2 (2026-11-15)
 
 ### Added
+
 - `POST /v1/sandbox` and `GET /v1/project` return `expires_at` for unclaimed sandboxes (SPEC §6).
 - `init`, `status`, `claim`, `verify` and the MCP tools say what claiming gives and how many days are left.
 - `verify --json` includes a `sandbox` object for projects on a sandbox key.
 
 ### Changed
+
 - After a sandbox expires, the commands say so and how to carry on; `signafaide claim` exits 1.
 
 ## v0.3.1 (2026-11-14)
@@ -228,11 +245,13 @@ Spec gains four reserved note names (§2.7).
 Spec gains tool declarations (§2.6) and tool coverage (§7).
 
 ### Added
+
 - `signafaide gateway`: an MCP stdio proxy that records every `tools/call`, with `--strict` / `--strict-tools` to forward only co-signed calls.
 - `declare_tools` / `declareTools` declare an agent's full tool list; `wrap_tools` / `wrapTools` declare wrapped tools automatically.
 - Verifiers report tool coverage per agent (JSON `coverage`); the Rust core has `signafaide_core::coverage`.
 
 ### Changed
+
 - Automatic declarations add notes that count towards the quota; turn off with `SIGNAFAIDE_DECLARE_TOOLS=0`.
 
 ## v0.2.1 (2026-11-14)
@@ -243,10 +262,12 @@ Spec gains tool declarations (§2.6) and tool coverage (§7).
 ## v0.2.0 (2026-11-14)
 
 ### Added
+
 - Clean restarts: a signed stop note (`signafaide.instance_stop`) and `stop()` in both SDKs; verifiers no longer warn after one.
 - `signafaide-verify --version` and `--help`.
 
 ### Changed
+
 - Breaking: the default witness is now `https://api.signafaide.co.uk`; update the SDK if you relied on the old default.
 - MCP `signafaide_init` creates nothing without `confirm_user_agreed: true` and `user_words`.
 - The first refused strict call in a process prints one warning on stderr.
