@@ -6,6 +6,7 @@ Records and packs written by a version verify with that version and later ones, 
 
 ## Unreleased
 
+- The Claude Code plugin (0.7.2) no longer points the user to the local MCP server (`signafaide agent setup`) for explaining one record's ruling: the Claude directory refuses a plugin whose text adds an MCP server it does not declare. `signafaide status`, `verify` and `check` still show the rules and rulings.
 - The Claude Code plugin (0.7.1) is the skill only: it no longer includes the hosted MCP server, so installing it connects Claude to nothing. The hosted MCP server (`https://api.signafaide.co.uk/mcp`) is unchanged and can still be added by hand; the local MCP server from `signafaide agent setup` is unchanged.
 - TypeScript verifier: an agent-keys document or pack whose `format` is not a string (for example an object with a broken `toString`) is refused with its usual message instead of crashing with a TypeError. Found by the new fuzz test.
 - The GitHub Action's default version is 0.7.0 (it said 0.6.0 in this repository's copy; the published action v0.7.0 was already right), and the release check now covers it.
