@@ -51,6 +51,7 @@ dev = [
   "agent-framework-core>=1.0 ; python_full_version >= '3.11'",
   "strands-agents>=1.0",
   "azure-ai-agents>=1.1",
+  "azure-core-tracing-opentelemetry>=1.0.0b11",
 ]
 
 [tool.hatch.build.targets.wheel]
