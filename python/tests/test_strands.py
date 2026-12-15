@@ -178,3 +178,19 @@ def test_refuses_without_strands():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
     assert "strands-agents" in out.stdout
+
+
+def test_protect_under_tool_keeps_the_spec(local_recorder):
+    """``signafaide protect`` writes ``@signafaide.protect`` under ``@tool``: Strands still reads the
+    name, docstring and signature through it."""
+    import signafaide
+
+    @tool
+    @signafaide.protect(agent="casework-bot")
+    def reopen_case(case_id: str, reason: str) -> str:
+        """Reopen a case."""
+        return case_id
+
+    spec = reopen_case.tool_spec
+    assert spec["name"] == "reopen_case" and spec["description"] == "Reopen a case."
+    assert set(spec["inputSchema"]["json"]["properties"]) == {"case_id", "reason"}
