@@ -563,6 +563,8 @@ struct Token<'a> {
     imprint_alg: Tlv<'a>,
     imprint: &'a [u8],
     gen_time: i64,
+    /// The TSTInfo's `nonce` (its INTEGER bytes), when the TSA echoed one.
+    nonce: Option<&'a [u8]>,
 }
 
 fn parse_token(der: &[u8]) -> R<Token<'_>> {
@@ -682,6 +684,14 @@ fn parse_token(der: &[u8]) -> R<Token<'_>> {
     t.take(INT, "the TSTInfo serial number")?;
     let gt = t.take(0x18, "the genTime")?;
     let gen_time = asn1_time(gt).map_err(|e| format!("the token is malformed: {e}"))?;
+    // accuracy and ordering are optional, then the nonce. Read only for the witness (§4.1, getting
+    // it); a verifier does not judge them, so a tail it cannot read is no nonce, never an error.
+    let nonce = (|| -> R<Option<&[u8]>> {
+        t.optional(SEQ)?;
+        t.optional(BOOL)?;
+        Ok(t.optional(INT)?.map(|n| n.body))
+    })()
+    .unwrap_or(None);
     Ok(Token {
         certs,
         econtent: econtent.body,
@@ -695,6 +705,7 @@ fn parse_token(der: &[u8]) -> R<Token<'_>> {
         imprint_alg,
         imprint,
         gen_time,
+        nonce,
     })
 }
 
@@ -858,6 +869,158 @@ fn check(der: &[u8], anchor_hash: &[u8; 32], created_ms: i64, roots: Option<&[Ve
     })))
 }
 
+// --- the witness's side (§4.1, getting it) --------------------------------------------
+
+/// One DER element: `tag`, its definite length in shortest form, `body`.
+fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    let n = body.len();
+    if n < 0x80 {
+        out.push(n as u8);
+    } else {
+        let bytes: Vec<u8> = n.to_be_bytes().into_iter().skip_while(|b| *b == 0).collect();
+        out.push(0x80 | bytes.len() as u8);
+        out.extend(bytes);
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+/// The body of a DER INTEGER for an unsigned big-endian number: no leading zero bytes, and one
+/// zero byte in front when the top bit is set (so it stays positive).
+fn der_uint(b: &[u8]) -> Vec<u8> {
+    let b = unsigned(b);
+    let mut out = Vec::with_capacity(b.len() + 1);
+    if b.first().is_some_and(|x| x & 0x80 != 0) {
+        out.push(0);
+    }
+    out.extend_from_slice(b);
+    out
+}
+
+/// The DER body of an OBJECT IDENTIFIER written with dots, such as `1.3.6.1.4.1.99999.1`.
+pub fn oid_body(dotted: &str) -> R<Vec<u8>> {
+    let arcs: Vec<u64> = dotted
+        .trim()
+        .split('.')
+        .map(|a| {
+            a.parse::<u64>()
+                .map_err(|_| format!("'{dotted}' is not an object identifier like 1.2.3.4"))
+        })
+        .collect::<R<_>>()?;
+    if arcs.len() < 2 || arcs[0] > 2 || (arcs[0] < 2 && arcs[1] > 39) {
+        return Err(format!("'{dotted}' is not an object identifier like 1.2.3.4"));
+    }
+    let first = arcs[0]
+        .checked_mul(40)
+        .and_then(|x| x.checked_add(arcs[1]))
+        .ok_or_else(|| format!("'{dotted}' is not an object identifier like 1.2.3.4"))?;
+    let mut out = Vec::new();
+    for mut a in std::iter::once(first).chain(arcs[2..].iter().copied()) {
+        let mut chunk = vec![(a & 0x7f) as u8];
+        a >>= 7;
+        while a > 0 {
+            chunk.push(0x80 | (a & 0x7f) as u8);
+            a >>= 7;
+        }
+        chunk.reverse();
+        out.extend(chunk);
+    }
+    Ok(out)
+}
+
+/// The DER of the `TimeStampReq` a witness sends for an anchor (§4.1): version 1, a SHA-256
+/// `messageImprint` over the 32 bytes of `anchor_hash` (parameters NULL), `reqPolicy` only when
+/// `policy` (dotted) is given, the 64-bit `nonce`, and `certReq` true.
+pub fn request(anchor_hash: &[u8; 32], nonce: u64, policy: Option<&str>) -> R<Vec<u8>> {
+    let mut alg = tlv(OID, oid::SHA256);
+    alg.extend(tlv(NULL, &[]));
+    let mut imprint = tlv(SEQ, &alg);
+    imprint.extend(tlv(OCTETS, anchor_hash));
+    let mut body = tlv(INT, &[1]);
+    body.extend(tlv(SEQ, &imprint));
+    if let Some(p) = policy {
+        body.extend(tlv(OID, &oid_body(p)?));
+    }
+    body.extend(tlv(INT, &der_uint(&nonce.to_be_bytes())));
+    body.extend(tlv(BOOL, &[0xff]));
+    Ok(tlv(SEQ, &body))
+}
+
+/// A token a witness accepted: the DER `timeStampToken` (the `ContentInfo`) and its `genTime`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accepted {
+    pub token: Vec<u8>,
+    pub gen_time_ms: i64,
+}
+
+/// Read a TSA's `TimeStampResp` to the `request` for an anchor, as the witness accepts it (§4.1):
+/// `status` granted (0) or grantedWithMods (1), a token of at most `MAX_TOKEN_BYTES` over this
+/// `anchor_hash` with SHA-256 and the `nonce` sent, its `genTime` within `MAX_CLOCK_SKEW` of
+/// `now_ms`, and nothing a verifier would fail (§4.1 steps 1 to 6, against `created_ms`). Err says
+/// why it was not accepted.
+pub fn accept_response(resp: &[u8], anchor_hash: &[u8; 32], created_ms: i64, nonce: u64, now_ms: i64) -> R<Accepted> {
+    let top = whole(resp).map_err(|e| e.replace("the token", "the TSA's answer"))?;
+    let malformed = |what: &str| format!("the TSA's answer is not a TimeStampResp: {what}");
+    if top.tag != SEQ {
+        return Err(malformed("not a SEQUENCE"));
+    }
+    let mut it = Items::of(top);
+    let mut si = Items::of(it.take(SEQ, "the status").map_err(|_| malformed("no status"))?);
+    let status = si.take(INT, "the status").map_err(|_| malformed("no status"))?.body;
+    if status != [0] && status != [1] {
+        // PKIFreeText: a SEQUENCE of UTF8String, when the TSA says why.
+        let text: Vec<String> = si
+            .optional(SEQ)
+            .ok()
+            .flatten()
+            .and_then(|t| Items::of(t).all().ok())
+            .unwrap_or_default()
+            .iter()
+            .filter(|s| s.tag == 0x0c)
+            .map(|s| String::from_utf8_lossy(s.body).into_owned())
+            .collect();
+        let n = status.iter().fold(0i64, |a, &b| (a << 8) | b as i64);
+        return Err(if text.is_empty() {
+            format!("the TSA refused the request (status {n})")
+        } else {
+            format!("the TSA refused the request (status {n}: {})", text.join("; "))
+        });
+    }
+    let token = it
+        .next()
+        .map_err(|_| malformed("its token"))?
+        .ok_or_else(|| "the TSA granted the request but sent no token".to_string())?;
+    it.end("the time-stamp response")
+        .map_err(|_| malformed("bytes after the token"))?;
+    let der = token.raw;
+    if der.len() > MAX_TOKEN_BYTES {
+        return Err(format!("the token is longer than {MAX_TOKEN_BYTES} bytes"));
+    }
+    let tok = parse_token(der)?;
+    if digest_alg(tok.imprint_alg, false)? != Some(HashAlg::Sha256) || tok.imprint != anchor_hash {
+        return Err("the token is over another digest than the one sent".into());
+    }
+    if tok.nonce.map(unsigned) != Some(unsigned(&nonce.to_be_bytes())) {
+        return Err("the token does not carry the nonce sent".into());
+    }
+    if (tok.gen_time - now_ms).abs() > SKEW_MS {
+        return Err(format!(
+            "the token's genTime {} is more than {} s from this witness's clock ({})",
+            crate::time::format(tok.gen_time),
+            SKEW_MS / 1000,
+            crate::time::format(now_ms)
+        ));
+    }
+    match check(der, anchor_hash, created_ms, None)? {
+        TsaResult::Failed(e) => Err(e),
+        _ => Ok(Accepted {
+            token: der.to_vec(),
+            gen_time_ms: tok.gen_time,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,6 +1115,61 @@ mod tests {
             ),
             TsaResult::Failed(_)
         ));
+    }
+
+    /// A TimeStampResp around a fixture token, with `status`.
+    fn response(status: u8, token: &[u8]) -> Vec<u8> {
+        let mut body = tlv(SEQ, &tlv(INT, &[status]));
+        body.extend_from_slice(token);
+        tlv(SEQ, &body)
+    }
+
+    #[test]
+    fn a_request_is_der_with_the_imprint_nonce_and_policy() {
+        let req = request(&anchor(), 0x8000_0000_0000_0001, Some("1.3.6.1.4.1.99999.1")).unwrap();
+        let top = whole(&req).unwrap();
+        let mut it = Items::of(top);
+        assert_eq!(it.take(INT, "v").unwrap().body, [1]);
+        let mut mi = Items::of(it.take(SEQ, "imprint").unwrap());
+        let (alg, params) = alg_id(mi.take(SEQ, "alg").unwrap()).unwrap();
+        assert!(alg == oid::SHA256 && params.is_some_and(|p| p.tag == NULL));
+        assert_eq!(mi.take(OCTETS, "digest").unwrap().body, anchor());
+        assert_eq!(
+            it.take(OID, "policy").unwrap().body,
+            [0x2b, 6, 1, 4, 1, 0x86, 0x8d, 0x1f, 1]
+        );
+        assert_eq!(it.take(INT, "nonce").unwrap().body, [0, 0x80, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(it.take(BOOL, "certReq").unwrap().body, [0xff]);
+        it.end("request").unwrap();
+        // No policy: none in the request; a small nonce in its shortest form.
+        let req = request(&anchor(), 5, None).unwrap();
+        let mut it = Items::of(whole(&req).unwrap());
+        it.take(INT, "v").unwrap();
+        it.take(SEQ, "imprint").unwrap();
+        assert_eq!(it.take(INT, "nonce").unwrap().body, [5]);
+        assert!(oid_body("1").is_err() && oid_body("3.1").is_err() && oid_body("1.2.x").is_err());
+        assert_eq!(oid_body("2.999.3").unwrap(), [0x88, 0x37, 0x03]);
+    }
+
+    #[test]
+    fn a_response_is_accepted_only_as_section_4_1_says() {
+        let tok = include_bytes!("../../spec/tsa/rsa.tsr");
+        let gen = parse_token(tok).unwrap().gen_time;
+        // The fixture tokens carry no nonce (-no_nonce): refused, whatever else holds.
+        let e = accept_response(&response(0, tok), &anchor(), created(), 7, gen).unwrap_err();
+        assert!(e.contains("nonce"), "{e}");
+        let e = accept_response(&response(2, &[]), &anchor(), created(), 7, gen).unwrap_err();
+        assert!(e.contains("refused") && e.contains("status 2"), "{e}");
+        let mut refused = tlv(INT, &[2]);
+        refused.extend(tlv(SEQ, &tlv(0x0c, b"bad message digest")));
+        let e = accept_response(&tlv(SEQ, &tlv(SEQ, &refused)), &anchor(), created(), 7, gen).unwrap_err();
+        assert!(e.contains("bad message digest"), "{e}");
+        let e = accept_response(&response(0, &[]), &anchor(), created(), 7, gen).unwrap_err();
+        assert!(e.contains("no token"), "{e}");
+        let other = include_bytes!("../../spec/tsa/rsa-other-anchor.tsr");
+        let e = accept_response(&response(0, other), &anchor(), created(), 7, gen).unwrap_err();
+        assert!(e.contains("another digest"), "{e}");
+        assert!(accept_response(b"\x30\x80", &anchor(), created(), 7, gen).is_err());
     }
 
     #[test]
