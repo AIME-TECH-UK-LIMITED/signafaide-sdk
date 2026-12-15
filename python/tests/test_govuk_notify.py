@@ -201,3 +201,14 @@ def test_template_rules_draft_is_a_valid_rule_set():
 def test_wrap_notify_refuses_other_objects():
     with pytest.raises(TypeError, match="GOV.UK Notify client"):
         wrap_notify(object())
+
+
+def test_recipient_matching_is_linear_on_long_input():
+    """A long instruction of one repeated character is read in linear time (no backtracking)."""
+    import time
+
+    for c in ("!", ".", "1", "a@"):
+        start = time.monotonic()
+        recipient_origin("email", "a@example.org", c * 200_000)
+        recipient_origin("sms", "07700900123", c * 200_000)
+        assert time.monotonic() - start < 2

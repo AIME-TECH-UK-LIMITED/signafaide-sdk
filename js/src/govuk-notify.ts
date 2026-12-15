@@ -29,8 +29,48 @@ export interface NotifyOptions extends Omit<WrapOptions, "idempotency"> {
   idempotency?: Record<string, IdempotencyOption>;
 }
 
-const EMAIL = /[^\s<>()[\],;:"']+@[^\s<>()[\],;:"']+/g;
-const PHONE = /\+?\d[\d\s().-]{5,}\d/g;
+// Both scans are linear (no backtracking regular expression over the instruction).
+const EMAIL_STOP = new Set([..."<>()[],;:\"'"]);
+const PHONE_CHARS = new Set([..."0123456789+().-"]);
+
+/** The email addresses an instruction holds: each run of characters between whitespace and
+ * `<>()[],;:"'` with an `@` that is neither its first nor its last character, trailing dots dropped. */
+function emailsIn(text: string): string[] {
+  const out: string[] = [];
+  let token = "";
+  for (const c of text + " ") {
+    if (/\s/.test(c) || EMAIL_STOP.has(c)) {
+      if (token.slice(1, -1).includes("@")) {
+        let end = token.length;
+        while (end > 0 && token[end - 1] === ".") end--;
+        out.push(token.slice(0, end));
+      }
+      token = "";
+    } else token += c;
+  }
+  return out;
+}
+
+/** The phone numbers an instruction holds: each run of digits, whitespace and `+().-`, from its
+ * first digit to its last, when that span is at least 7 characters long. */
+function phonesIn(text: string): string[] {
+  const out: string[] = [];
+  let run = "";
+  for (const c of text + "x") {
+    if (PHONE_CHARS.has(c) || /\s/.test(c)) {
+      run += c;
+      continue;
+    }
+    const first = run.search(/\d/);
+    if (first >= 0) {
+      let last = run.length - 1;
+      while (!/\d/.test(run[last])) last--;
+      if (last - first + 1 >= 7) out.push(run.slice(first, last + 1));
+    }
+    run = "";
+  }
+  return out;
+}
 const ADDRESS_LINES = [1, 2, 3, 4, 5, 6, 7].map((i) => `address_line_${i}`);
 
 /** A phone number as digits, in the national form for a UK number. */
@@ -54,11 +94,11 @@ export function recipientOrigin(
   if (typeof instruction !== "string" || !instruction.trim()) return "unknown";
   if (kind === "email" && typeof recipient === "string" && recipient.trim()) {
     const want = fold(recipient.trim());
-    const found = new Set([...instruction.matchAll(EMAIL)].map((m) => fold(m[0].replace(/\.+$/, ""))));
+    const found = new Set(emailsIn(instruction).map(fold));
     return found.has(want) ? "instruction" : "not_in_instruction";
   }
   if (kind === "sms" && typeof recipient === "string" && digits(recipient)) {
-    const found = new Set([...instruction.matchAll(PHONE)].map((m) => digits(m[0])));
+    const found = new Set(phonesIn(instruction).map(digits));
     return found.has(digits(recipient)) ? "instruction" : "not_in_instruction";
   }
   if (kind === "letter" && recipient && typeof recipient === "object" && !Array.isArray(recipient)) {

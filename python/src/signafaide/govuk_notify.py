@@ -87,8 +87,42 @@ _PARAMS: Dict[str, tuple] = {
 
 Instruction = Union[str, Callable[[], Optional[str]], None]
 
-_EMAIL = re.compile(r"[^\s<>()\[\],;:\"']+@[^\s<>()\[\],;:\"']+")
-_PHONE = re.compile(r"\+?\d[\d\s().-]{5,}\d")
+# Both scans are linear (no backtracking regular expression over the instruction).
+_EMAIL_STOP = set("<>()[],;:\"'")
+_PHONE_CHARS = set("0123456789+().-")
+
+
+def _emails_in(text: str) -> list:
+    """The email addresses *text* holds: each run of characters between whitespace and
+    ``<>()[],;:"'`` with an ``@`` that is neither its first nor its last character, trailing dots dropped."""
+    out, token = [], []
+    for c in text + " ":
+        if c.isspace() or c in _EMAIL_STOP:
+            t = "".join(token)
+            if "@" in t[1:-1]:
+                out.append(t.rstrip("."))
+            token = []
+        else:
+            token.append(c)
+    return out
+
+
+def _phones_in(text: str) -> list:
+    """The phone numbers *text* holds: each run of digits, whitespace and ``+().-``, from its first
+    digit to its last, when that span is at least 7 characters long."""
+    out, run = [], []
+    for c in text + "x":
+        if c in _PHONE_CHARS or c.isspace():
+            run.append(c)
+            continue
+        r = "".join(run)
+        idx = [i for i, ch in enumerate(r) if ch in "0123456789"]
+        if idx and idx[-1] - idx[0] + 1 >= 7:
+            out.append(r[idx[0] : idx[-1] + 1])
+        run = []
+    return out
+
+
 _ADDRESS_LINES = tuple(f"address_line_{i}" for i in range(1, 8))
 
 
@@ -111,11 +145,11 @@ def recipient_origin(kind: str, recipient: Any, instruction: Optional[str]) -> s
         return "unknown"
     if kind == "email" and isinstance(recipient, str) and recipient.strip():
         want = recipient.strip().casefold()
-        found = {m.group(0).rstrip(".").casefold() for m in _EMAIL.finditer(instruction)}
+        found = {e.casefold() for e in _emails_in(instruction)}
         return "instruction" if want in found else "not_in_instruction"
     if kind == "sms" and isinstance(recipient, str) and _digits(recipient):
         want = _digits(recipient)
-        found = {_digits(m.group(0)) for m in _PHONE.finditer(instruction)}
+        found = {_digits(p) for p in _phones_in(instruction)}
         return "instruction" if want in found else "not_in_instruction"
     if kind == "letter" and isinstance(recipient, dict):
         lines = [recipient.get(k) for k in _ADDRESS_LINES]

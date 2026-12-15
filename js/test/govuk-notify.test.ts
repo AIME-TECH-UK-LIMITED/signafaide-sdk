@@ -162,6 +162,15 @@ describe("wrapNotify", () => {
     expect(sent.length).toBe(1);
   });
 
+  it("reads a long instruction in linear time (no backtracking)", () => {
+    for (const c of ["!", ".", "1", "a@"]) {
+      const start = Date.now();
+      recipientOrigin("email", "a@example.org", c.repeat(200_000));
+      recipientOrigin("sms", "07700900123", c.repeat(200_000));
+      expect(Date.now() - start).toBeLessThan(2000);
+    }
+  });
+
   it("refuses an object that is not a Notify client", () => {
     expect(() => wrapNotify({})).toThrow(/GOV.UK Notify client/);
   });

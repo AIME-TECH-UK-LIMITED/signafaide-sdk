@@ -2328,7 +2328,8 @@ function anchorError(entry: any): string {
     return "an anchor entry has exactly anchor, anchor_sig and paths";
   const a = entry.anchor;
   const fields = ["v", "seq", "prev", "root", "size", "created", "keys_hash", "ots", "status", "bitcoin_block"];
-  if (!exactKeys(a, "tsa" in (a ?? {}) ? [...fields, "tsa"] : fields)) {
+  const withTsa = !!a && typeof a === "object" && !Array.isArray(a) && "tsa" in a;
+  if (!exactKeys(a, withTsa ? [...fields, "tsa"] : fields)) {
     return "anchor fields are v, seq, prev, root, size, created, keys_hash, ots, status, bitcoin_block, and (spec 1.4) tsa";
   }
   if ("tsa" in a && typeof a.tsa !== "string") return "anchor tsa is not a string";
