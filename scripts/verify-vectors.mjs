@@ -330,11 +330,14 @@ async function main() {
     const last = unmark(text.stdout.trimEnd().split("\n").at(-1));
     if (last !== e.result_line) out.push(`result line "${last}", want "${e.result_line}"`);
     if (unmark(json.result_line) !== e.result_line) out.push(`--json result_line "${json.result_line}"`);
-    // The vectors write a confirmed public timestamp as its value (confirmed@<block>), else the status.
+    // The vectors write a confirmed public timestamp as its value (confirmed@<block>, or spec 1.4's
+    // rfc3161@<genTime>), else the status.
     const got = Object.fromEntries(
       (json.checks ?? []).map((c) => [
         c.id,
-        c.status === "pass" && c.value?.startsWith("confirmed@") ? c.value : c.status,
+        c.status === "pass" && (c.value?.startsWith("confirmed@") || c.value?.startsWith("rfc3161@"))
+          ? c.value
+          : c.status,
       ]),
     );
     if (!isDeepStrictEqual(got, e.checks)) out.push(`checks ${JSON.stringify(got)}, want ${JSON.stringify(e.checks)}`);
