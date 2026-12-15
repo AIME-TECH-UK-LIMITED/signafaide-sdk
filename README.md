@@ -105,7 +105,9 @@ flowchart LR
 | [`js/verify/`](js/verify/package.json) | `signafaide-verify` on npm: the TypeScript verifier as one file, for auditors |
 | [`core/`](core) | the Rust protocol core shared by the verifier and the service |
 | [`plugin/`](plugin/README.md) | the Claude Code plugin: the MCP server and the skill |
-| [`examples/`](examples) | runnable agents: the payout example, one per framework (OpenAI Agents SDK, CrewAI, Pydantic AI, Google ADK), CI workflows |
+| [`examples/`](examples) | runnable agents: the payout example, one per framework (OpenAI Agents SDK, CrewAI, Pydantic AI, Google ADK, Microsoft Agent Framework, Strands Agents, an Amazon Bedrock Agents action group), CI workflows |
+| [`docs/`](docs/frameworks/README.md) | pages for the documentation site: GOV.UK Notify, Azure AI Foundry, Microsoft Agent Framework, Strands Agents, Amazon Bedrock AgentCore and Agents, RFC 3161 timestamps |
+| [`templates/`](templates/README.md) | starter agents, and rule templates (GOV.UK Notify) |
 | [`bench/`](bench) | benchmarks: per-call overhead, the cost of the checks |
 
 ## Quick start
@@ -161,6 +163,11 @@ Each is a minimal agent with one protected tool, `refund_order`, and a test that
 | [`examples/crewai`](examples/crewai) | CrewAI | `uv run python smoke.py` |
 | [`examples/pydantic-ai`](examples/pydantic-ai) | Pydantic AI | `uv run python smoke.py` |
 | [`examples/google-adk`](examples/google-adk) | Google ADK | `uv run python smoke.py` |
+| [`examples/microsoft-agent-framework`](examples/microsoft-agent-framework) | Microsoft Agent Framework (`SignafaideMiddleware`) | `uv run python smoke.py` |
+| [`examples/strands-agents`](examples/strands-agents) | Strands Agents (`SignafaideHooks`) | `uv run python smoke.py` |
+| [`examples/bedrock-action-group`](examples/bedrock-action-group) | Amazon Bedrock Agents action group (`@action_group` on the Lambda handler) | `uv run python smoke.py` |
+
+More frameworks, with no example folder: GOV.UK Notify sends (`wrap_notify`, `wrapNotify`, with rule templates in [`templates/govuk-notify`](templates/govuk-notify)), Azure AI Foundry function tools (`wrap_tools`), and agents on Amazon Bedrock AgentCore. Each has a page in [`docs/frameworks`](docs/frameworks/README.md).
 
 ## Overhead
 
@@ -231,7 +238,7 @@ What each one is: the PyPI wheels hold these same release binaries, file for fil
 
 **The service keys.** Each release of `signafaide-verify` has the hosted witness's public keys pinned in it, and verifies with those. Online, it also reads the list published at `https://signafaide.co.uk/.well-known/signafaide-keys.json`: keys are never removed or changed, so every pinned key must be there with the same bytes. A key retired there (it has a `valid_to`) is applied, so records it signed later fail. A key revoked there (listed under `revoked`) is applied too: nothing it signed verifies. Both are named on the `service keys:` line and the run goes on. Newer keys in the list (after a rotation) and fields this release does not know are fine; a pack made since a newer key became valid needs a newer `signafaide-verify`, and the output names those keys. If a pinned key is missing or changed there, or its `revoked` list is malformed, it stops with `KEYS DIFFER` and exit code 2 and verifies nothing. If the list cannot be read (no network, an error, a redirect), it verifies with the pinned keys and says so above the result line: `service keys: pinned in signafaide-verify 0.7.0, not cross-checked (published list unreachable)`; the public timestamp is still looked up. With `--offline` nothing is looked up and the line says `not cross-checked (--offline)`. `--keys <file|url>` uses other keys, for example a self-hosted witness's own list, read the same way (a key that document lists as revoked verifies nothing), and unless it is exactly the pinned set (every entry the same, including `valid_from` and `valid_to`, and nothing revoked) the result line itself says so: `PASS (service keys from --keys differ from the pinned set): ...`. The line above the result always says where the keys came from, and `--json` has `service_keys_source`, `service_keys_cross_check` and `service_keys_pinned_set`. The agent keys, `agent-keys.json`, come from the customer (`signafaide keys export`), and `head.json` (their newest signed head) shows that no record was cut from the end.
 
-`--offline` makes no network request at all: the public timestamp check is then reported as not checked, never as passed. `--json` prints the report for other tools. Redirects are never followed. Behind a TLS-inspecting proxy, point `SSL_CERT_FILE` (binary and PyPI) or `NODE_EXTRA_CA_CERTS` (npm) at its CA certificates; the verifier says so on stderr.
+`--offline` makes no network request at all: the public timestamp check is then reported as not checked, never as passed. An anchor may also carry an RFC 3161 time-stamp token from the witness's time-stamping authority (spec 1.4), for buyers who do not accept a Bitcoin anchor: `--tsa-roots <file>` gives the trust anchors you choose (PEM or DER certificates), and a token verified against them fixes the anchor's time, offline too. There is no default trust anchor: without `--tsa-roots` a token is not checked. Details: [RFC 3161 timestamps](docs/rfc-3161-timestamps.md). `--json` prints the report for other tools. Redirects are never followed. Behind a TLS-inspecting proxy, point `SSL_CERT_FILE` (binary and PyPI) or `NODE_EXTRA_CA_CERTS` (npm) at its CA certificates; the verifier says so on stderr.
 
 The last line is the result, for example `PASS: 12 of 12 checks passed; export of every agent, all records, generated 2026-11-20T09:00:00.000Z`. Exit code 0 is PASS, 1 is FAIL, 2 means an input could not be read or the keys differ. Only checks that passed are counted as passed: a public timestamp that has not confirmed yet is pending (usually a few hours), for example `PASS: 11 of 12 checks passed, 1 pending (public timestamp)`, and a check that could not run is not checked. When the keys did not come from an independent source, the result says so in brackets after PASS.
 
