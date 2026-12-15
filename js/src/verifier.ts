@@ -44,6 +44,7 @@ import {
 import { plural } from "./plural.js";
 import { coverage, coverageLines, telemetry, telemetryLines, type Coverage, type Telemetry } from "./coverage.js";
 import { checkHeader, type BlockRoots } from "./timestamps.js";
+import { verifyToken } from "./tsa.js";
 import {
   acceptRules,
   agentChecks,
@@ -792,6 +793,9 @@ export interface PackOptions {
   heads?: SignedHeadDoc[] | null;
   /** Block headers looked up for the public timestamps; null/undefined: offline. */
   timestamps?: BlockRoots | null;
+  /** Spec 1.4: the RFC 3161 trust anchors (`--tsa-roots`), DER certificates; null/undefined: none
+   * given (a token is then never verified). */
+  tsaRoots?: Uint8Array[] | null;
   /** record_hash -> content, e.g. from the local chain. */
   contents?: Map<string, LocalContent>;
   drand?: DrandVerifier | null;
@@ -960,6 +964,7 @@ export function verifyPack(pack: any, serviceKeys: KeyDoc[] | null, opts: PackOp
       exportHeads: pack.heads,
       clientHeads: opts.heads ?? null,
       timestamps: opts.timestamps ?? null,
+      tsaRoots: opts.tsaRoots ?? null,
       notIndependent,
       generated: pack.generated,
       exportSig: pack.export_sig,
@@ -1235,6 +1240,7 @@ interface PackExtras {
   exportHeads: SignedHeadDoc[];
   clientHeads: SignedHeadDoc[] | null;
   timestamps: BlockRoots | null;
+  tsaRoots?: Uint8Array[] | null;
   notIndependent: boolean;
   generated?: string;
   exportSig?: string;
@@ -2065,14 +2071,19 @@ class Verifier {
     for (const [k, rc] of batches) batchTimes.set(k.split("\n")[1], [rc.batch.seq, rc.batch.server_time]);
     const anchored = new Set<string>();
     const bySeq = new Map<number, { ah: string; a: any }>();
-    const proofs: Ots[] = [];
+    // The proofs of the anchors no verified RFC 3161 token fixes, and of those one does.
+    let proofs: Ots[] = [];
+    let fixed: Ots[] = [];
+    let onlyByToken = 0;
+    let latestToken: { timeMs: number; time: string; tsa: string } | null = null;
+    const tsaNotes: string[] = [];
     anchors.forEach((entry, i) => {
       a10.checked++;
       const errs = anchorError(entry);
       if (errs) return a10.fail(`anchors[${i}]`, errs);
       const a = entry.anchor;
       const item = `anchor ${a.seq}`;
-      const { ots: _o, status: _s, bitcoin_block: _b, ...core } = a;
+      const { ots: _o, status: _s, bitcoin_block: _b, tsa: _t, ...core } = a;
       const ah = hashJson(core);
       const created = ms(a.created) as number;
       if (!this.anyKey("anchor", ah, entry.anchor_sig, a.created))
@@ -2095,10 +2106,24 @@ class Verifier {
         if (held.ah !== ah) a10.fail(item, "two different signed anchors with the same seq");
       } else bySeq.set(a.seq, { ah, a });
       a11.checked++;
+      // Spec 1.4 (§4.1): an RFC 3161 token beside the proof. A verified one fixes the anchor.
+      const token = "tsa" in a ? verifyToken(a.tsa, ah, created, this.x.tsaRoots ?? null) : null;
+      if (token?.kind === "failed") a11.fail(item, `RFC 3161 token: ${token.why}`);
+      else if (token?.kind === "not_checked")
+        tsaNotes.push(`RFC 3161 token of anchor ${a.seq} not checked: ${token.why}`);
+      else if (token?.kind === "verified" && (!latestToken || token.timeMs > latestToken.timeMs)) latestToken = token;
+      const byToken = token?.kind === "verified";
+      let o: Ots;
       try {
-        proofs.push(otsCheck(a, ah, this.x.timestamps));
+        o = otsCheck(a, ah, this.x.timestamps);
       } catch (e) {
         a11.fail(item, (e as Error).message);
+        return;
+      }
+      if (!byToken) proofs.push(o);
+      else {
+        if (o[0] !== "confirmed") onlyByToken++;
+        fixed.push(o);
       }
     });
     let prev: { seq: number; ah: string } | null = null;
@@ -2137,6 +2162,28 @@ class Verifier {
       a10.pending = true;
       a10.notes.push(`${plural(young, "batch", "batches")} not yet anchored`);
     }
+    const tok = latestToken as { time: string; tsa: string } | null;
+    if (onlyByToken && proofs.every((p) => p[0] === "confirmed")) {
+      // Spec 1.4: every anchor fixed, at least one only by its RFC 3161 token.
+      a11.value = `rfc3161@${tok?.time ?? ""}`;
+      a11.notes.push(
+        `${onlyByToken} of ${proofs.length + fixed.length} anchors fixed by an RFC 3161 token (TSA ${tok?.tsa ?? ""})`,
+      );
+      a11.notes.push(...tsaNotes);
+      return;
+    }
+    if (!proofs.length && fixed.length) {
+      // Every anchor has a token and a confirmed proof: reported as before 1.4.
+      proofs = fixed;
+      fixed = [];
+    }
+    this.reportOts(proofs);
+    a11.notes.push(...tsaNotes);
+  }
+
+  /** Check 11 from the OpenTimestamps proofs of the anchors no RFC 3161 token fixes (§7). */
+  private reportOts(proofs: Ots[]): void {
+    const [a10, a11] = [this.acc[9], this.acc[10]];
     const unchecked = proofs.filter((p): p is ["unchecked", number, string] => p[0] === "unchecked");
     if (!proofs.length) {
       // No proof yet because the batches wait for their anchor: pending, not unchecked.
@@ -2280,9 +2327,11 @@ function anchorError(entry: any): string {
   if (!exactKeys(entry, ["anchor", "anchor_sig", "paths"]))
     return "an anchor entry has exactly anchor, anchor_sig and paths";
   const a = entry.anchor;
-  if (!exactKeys(a, ["v", "seq", "prev", "root", "size", "created", "keys_hash", "ots", "status", "bitcoin_block"])) {
-    return "anchor fields are v, seq, prev, root, size, created, keys_hash, ots, status, bitcoin_block";
+  const fields = ["v", "seq", "prev", "root", "size", "created", "keys_hash", "ots", "status", "bitcoin_block"];
+  if (!exactKeys(a, "tsa" in (a ?? {}) ? [...fields, "tsa"] : fields)) {
+    return "anchor fields are v, seq, prev, root, size, created, keys_hash, ots, status, bitcoin_block, and (spec 1.4) tsa";
   }
+  if ("tsa" in a && typeof a.tsa !== "string") return "anchor tsa is not a string";
   if (a.v !== 1 || !isU64(a.seq) || !isU64(a.size) || !validTime(a.created))
     return "anchor v, seq, size or created is invalid";
   if (!(isHex(a.root) && isHex(a.keys_hash) && (a.prev === null || isHex(a.prev))))

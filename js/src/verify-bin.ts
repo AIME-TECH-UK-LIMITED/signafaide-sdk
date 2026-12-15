@@ -7,7 +7,7 @@
  * spec's vectors and the input cases through both and compares.
  *
  *   signafaide-verify <pack.json> --agent-keys <file|url> [--keys <file|url>] [--head head.json]
- *     [--content <dir|file>] [--timestamp-check <explorer API>] [--offline] [--json]
+ *     [--content <dir|file>] [--timestamp-check <explorer API>] [--offline] [--tsa-roots <file>] [--json]
  *
  * Without --keys the service keys are the ones pinned in this release (js/service-keys.json, the
  * same file as the other packages'); online they are also compared with the hosted witness's
@@ -20,6 +20,7 @@ import { installNodeCrypto } from "./nodecrypto.js";
 import { parseJson } from "./jcs.js";
 import { loadContent } from "./pack-inputs.js";
 import { DEFAULT_TIMESTAMP_URL, lookupTimestamps } from "./timestamps.js";
+import { readCertificates } from "./tsa.js";
 import {
   cleanLine,
   isLoopbackUrl,
@@ -36,7 +37,7 @@ import { VERSION } from "./version.js";
 import PINNED from "../service-keys.json";
 
 const USAGE =
-  "usage: signafaide-verify <pack.json> --agent-keys <file|url> [--keys <file|url>] [--head head.json] [--content <dir|file>] [--timestamp-check <explorer API URL>] [--offline] [--trust-embedded-keys] [--trust-embedded-agent-keys] [--json]\n       signafaide-verify --version | --help\n\nWithout --keys, the service keys pinned in this release are used and, unless --offline, checked against the hosted witness's published keys; a difference stops the run.";
+  "usage: signafaide-verify <pack.json> --agent-keys <file|url> [--keys <file|url>] [--head head.json] [--content <dir|file>] [--timestamp-check <explorer API URL>] [--offline] [--tsa-roots <certificates file>] [--trust-embedded-keys] [--trust-embedded-agent-keys] [--json]\n       signafaide-verify --version | --help\n\nWithout --keys, the service keys pinned in this release are used and, unless --offline, checked against the hosted witness's published keys; a difference stops the run. An RFC 3161 token on an anchor is verified only against the trust anchors given with --tsa-roots (PEM or DER certificates); there is no default.";
 /** Where the hosted witness publishes its service keys; the pinned copy is checked against it. */
 /** The pinned keys document. Only the tests' build (dist-test, never packed) reads another from the
  * file named by SIGNAFAIDE_VERIFY_KEYS_URL_PINNED, so the tests can pin revocations. */
@@ -58,6 +59,7 @@ interface Args {
   content?: string;
   timestampCheck: string;
   offline: boolean;
+  tsaRoots?: string;
   trustEmbeddedKeys: boolean;
   trustEmbeddedAgentKeys: boolean;
   json: boolean;
@@ -101,6 +103,9 @@ function parseArgs(argv: string[]): Args | "help" | "version" {
         break;
       case "--offline":
         a.offline = true;
+        break;
+      case "--tsa-roots":
+        a.tsaRoots = value("--tsa-roots needs a file of the TSA trust anchors (PEM or DER certificates)");
         break;
       case "--trust-embedded-keys":
         a.trustEmbeddedKeys = true;
@@ -368,7 +373,16 @@ async function run(argv: string[]): Promise<number> {
   const heads = args.head !== undefined ? parseHeadFile(parseJson(fs.readFileSync(args.head, "utf8"))) : null;
   const contents = args.content !== undefined ? loadContent(args.content) : undefined;
   const timestamps = args.offline ? null : await lookupTimestamps(args.timestampCheck, timestampHeights(pack));
+  let tsaRoots: Uint8Array[] | null = null;
+  if (args.tsaRoots !== undefined) {
+    try {
+      tsaRoots = readCertificates(new Uint8Array(fs.readFileSync(args.tsaRoots)));
+    } catch (e) {
+      throw new Error(`--tsa-roots ${args.tsaRoots}: ${(e as Error).message}`);
+    }
+  }
   const report = verifyPack(pack, keys, {
+    tsaRoots,
     trustEmbeddedKeys: args.trustEmbeddedKeys,
     agentKeys,
     trustEmbeddedAgentKeys: args.trustEmbeddedAgentKeys,
