@@ -14,7 +14,6 @@ af = pytest.importorskip("agent_framework")
 from agent_framework import Agent, BaseChatClient, ChatResponse, Content, Message, tool  # noqa: E402
 from agent_framework._tools import FunctionInvocationLayer  # noqa: E402
 
-import signafaide  # noqa: E402
 from helpers import records as all_records  # noqa: E402
 from signafaide.agent_framework import SignafaideMiddleware  # noqa: E402
 from signafaide.coverage import tool_note  # noqa: E402
