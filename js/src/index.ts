@@ -65,6 +65,13 @@ export {
 } from "./record.js";
 export { notes, onNote, type CallNote, type NoteHandler } from "./notes.js";
 export {
+  NOTIFY_TOOL_NAMES,
+  recipientOrigin,
+  wrapNotify,
+  type NotifyOptions,
+  type RecipientOrigin,
+} from "./govuk-notify.js";
+export {
   Recorder,
   configure,
   getRecorder,

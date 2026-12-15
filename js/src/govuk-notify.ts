@@ -1,0 +1,182 @@
+/** signafAIde for GOV.UK Notify: a signed record of every email, text message and letter an agent
+ * sends through the Notify client (`notifications-node-client`), with where the recipient came
+ * from. The Python SDK's `signafaide.govuk_notify` records the same calls under the same tool
+ * names and fields, so one rule names them in both. Node only. */
+
+import { sha256Hex } from "./crypto.js";
+import { Spec, type WrapOptions } from "./record.js";
+import { ADAPTERS } from "./telemetry.js";
+import type { IdempotencyOption } from "./calls.js";
+
+/** The Notify client's send methods, and the tool name each is recorded under. */
+export const NOTIFY_TOOL_NAMES = {
+  sendEmail: "notify_send_email",
+  sendSms: "notify_send_sms",
+  sendLetter: "notify_send_letter",
+  sendPrecompiledLetter: "notify_send_precompiled_letter",
+} as const;
+
+type Method = keyof typeof NOTIFY_TOOL_NAMES;
+
+/** Where a recipient came from (recorded as `recipient_origin` in the decision's input). */
+export type RecipientOrigin = "instruction" | "not_in_instruction" | "unknown";
+
+export interface NotifyOptions extends Omit<WrapOptions, "idempotency"> {
+  /** The user's instruction the agent is acting on, or a function that returns the current one
+   * (called at each send): it decides `recipient_origin`. */
+  instruction?: string | (() => string | null | undefined);
+  /** Per tool name (`notify_send_email`), how its calls are tracked (spec 1.2, see `record`). */
+  idempotency?: Record<string, IdempotencyOption>;
+}
+
+const EMAIL = /[^\s<>()[\],;:"']+@[^\s<>()[\],;:"']+/g;
+const PHONE = /\+?\d[\d\s().-]{5,}\d/g;
+const ADDRESS_LINES = [1, 2, 3, 4, 5, 6, 7].map((i) => `address_line_${i}`);
+
+/** A phone number as digits, in the national form for a UK number. */
+function digits(phone: string): string {
+  let d = phone.replace(/\D/g, "");
+  if (d.startsWith("00")) d = d.slice(2);
+  if (d.startsWith("44") && d.length >= 12) d = "0" + d.slice(2);
+  return d;
+}
+
+const fold = (s: string): string => s.toLowerCase();
+
+/** Whether `recipient` (an email address, a phone number, or a letter's `personalisation`)
+ * appears in `instruction`. `kind` is `email`, `sms`, `letter` or `precompiled_letter`. The same
+ * matching as the Python SDK's `recipient_origin`. */
+export function recipientOrigin(
+  kind: string,
+  recipient: unknown,
+  instruction: string | null | undefined,
+): RecipientOrigin {
+  if (typeof instruction !== "string" || !instruction.trim()) return "unknown";
+  if (kind === "email" && typeof recipient === "string" && recipient.trim()) {
+    const want = fold(recipient.trim());
+    const found = new Set([...instruction.matchAll(EMAIL)].map((m) => fold(m[0].replace(/\.+$/, ""))));
+    return found.has(want) ? "instruction" : "not_in_instruction";
+  }
+  if (kind === "sms" && typeof recipient === "string" && digits(recipient)) {
+    const found = new Set([...instruction.matchAll(PHONE)].map((m) => digits(m[0])));
+    return found.has(digits(recipient)) ? "instruction" : "not_in_instruction";
+  }
+  if (kind === "letter" && recipient && typeof recipient === "object" && !Array.isArray(recipient)) {
+    const r = recipient as Record<string, unknown>;
+    const lines = ADDRESS_LINES.map((k) => r[k]);
+    const last =
+      lines
+        .reverse()
+        .find((x): x is string => typeof x === "string" && x.trim() !== "")
+        ?.trim() ?? "";
+    const chars = [...last].filter((c) => !/\s/.test(c));
+    if (!chars.length) return "unknown";
+    const esc = (c: string) => c.replace(/[.*+?^${}()|[\]\\/-]/g, (m) => "\\" + m);
+    const pattern = new RegExp(`(?<![0-9A-Za-z])${chars.map(esc).join("\\s*")}(?![0-9A-Za-z])`, "i");
+    return pattern.test(instruction) ? "instruction" : "not_in_instruction";
+  }
+  return "unknown";
+}
+
+function instructionText(i: NotifyOptions["instruction"]): string | null {
+  const v = typeof i === "function" ? i() : i;
+  return typeof v === "string" ? v : null;
+}
+
+/** The outcome of a send: Notify's notification id first, then Notify's answer (the response's
+ * `data`, never the HTTP request with its signed token). */
+function response(out: unknown): unknown {
+  const data = out && typeof out === "object" && "data" in out ? (out as { data: unknown }).data : out;
+  const id = data && typeof data === "object" ? (data as { id?: unknown }).id : undefined;
+  return { notification_id: typeof id === "string" ? id : null, response: data ?? null };
+}
+
+/** The decision's input of a send: the Notify API's own field names, as the Python SDK records
+ * them, without the fields left out. */
+function inputOf(method: Method, args: unknown[]): Record<string, unknown> {
+  const opts = (args[method === "sendLetter" ? 1 : 2] ?? {}) as Record<string, unknown>;
+  const o = opts && typeof opts === "object" ? opts : {};
+  let named: Record<string, unknown>;
+  if (method === "sendEmail")
+    named = {
+      email_address: args[1],
+      template_id: args[0],
+      personalisation: o.personalisation,
+      reference: o.reference,
+      email_reply_to_id: o.emailReplyToId,
+      one_click_unsubscribe_url: o.oneClickUnsubscribeURL,
+      sanitise_content_for: o.sanitiseContentFor,
+    };
+  else if (method === "sendSms")
+    named = {
+      phone_number: args[1],
+      template_id: args[0],
+      personalisation: o.personalisation,
+      reference: o.reference,
+      sms_sender_id: o.smsSenderId,
+    };
+  else if (method === "sendLetter")
+    named = { template_id: args[0], personalisation: o.personalisation, reference: o.reference };
+  else {
+    const pdf = args[1];
+    const bytes =
+      typeof pdf === "string" ? new TextEncoder().encode(pdf) : pdf instanceof Uint8Array ? new Uint8Array(pdf) : null;
+    named = {
+      reference: args[0],
+      // Its size and SHA-256, never its bytes.
+      pdf_file: bytes ? { sha256: sha256Hex(bytes), bytes: bytes.length } : { type: typeof pdf },
+      postage: args[2],
+    };
+  }
+  return Object.fromEntries(Object.entries(named).filter(([, v]) => v !== undefined && v !== null));
+}
+
+/**
+ * Record the send calls of a GOV.UK Notify client (`new NotifyClient(apiKey)` from
+ * `notifications-node-client`): `sendEmail`, `sendSms`, `sendLetter` and `sendPrecompiledLetter`,
+ * each a decision before the call and an outcome after it, with the tool-call checks, rules and
+ * (`strict: true`) the witness's ruling in between. Every other method is the client's own. The
+ * decision's input holds `recipient_origin`: `instruction` when the recipient appears in the user's
+ * instruction, `not_in_instruction` when it does not, `unknown` without an instruction or for a
+ * precompiled letter. The outcome holds `notification_id`, Notify's id of the message.
+ */
+export function wrapNotify<T extends object>(client: T, opts: NotifyOptions = {}): T {
+  const c = client as Record<string, unknown>;
+  const methods = (Object.keys(NOTIFY_TOOL_NAMES) as Method[]).filter((m) => typeof c[m] === "function");
+  if (!methods.length)
+    throw new TypeError(
+      `wrapNotify needs a GOV.UK Notify client (NotifyClient), not ${client === null ? "null" : typeof client}`,
+    );
+  ADAPTERS.add("govuk-notify");
+  const { instruction, idempotency = {}, declareTools = true, ...rest } = opts;
+  const specs = new Map<Method, Spec>(
+    methods.map((m) => {
+      const name = NOTIFY_TOOL_NAMES[m];
+      return [m, new Spec(name, { ...rest, name, idempotency: idempotency[name] }, declareTools)];
+    }),
+  );
+  const senders = new Map<Method, (...args: unknown[]) => unknown>();
+  for (const m of methods) {
+    const spec = specs.get(m)!;
+    const inner = c[m] as (...args: unknown[]) => unknown;
+    senders.set(m, (...args: unknown[]) => {
+      const input = inputOf(m, args);
+      const kind =
+        m === "sendEmail" ? "email" : m === "sendSms" ? "sms" : m === "sendLetter" ? "letter" : "precompiled";
+      const to = m === "sendEmail" || m === "sendSms" ? args[1] : m === "sendLetter" ? input.personalisation : null;
+      input.recipient_origin =
+        kind === "precompiled" ? "unknown" : recipientOrigin(kind, to, instructionText(instruction));
+      try {
+        return Promise.resolve(spec.call(input, () => inner.apply(client, args), undefined, response));
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    });
+  }
+  return new Proxy(client, {
+    get(target, prop, receiver) {
+      const s = typeof prop === "string" ? senders.get(prop as Method) : undefined;
+      return s ?? Reflect.get(target, prop, receiver);
+    },
+  });
+}
