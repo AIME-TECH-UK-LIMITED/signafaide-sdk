@@ -1117,6 +1117,14 @@ mod tests {
         ));
     }
 
+    /// A nonce for a test request: not a fixed value (a nonce is fresh for every request).
+    fn nonce() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64
+    }
+
     /// A TimeStampResp around a fixture token, with `status`.
     fn response(status: u8, token: &[u8]) -> Vec<u8> {
         let mut body = tlv(SEQ, &tlv(INT, &[status]));
@@ -1126,7 +1134,9 @@ mod tests {
 
     #[test]
     fn a_request_is_der_with_the_imprint_nonce_and_policy() {
-        let req = request(&anchor(), 0x8000_0000_0000_0001, Some("1.3.6.1.4.1.99999.1")).unwrap();
+        // A nonce with its top bit set: its INTEGER needs a zero byte in front to stay positive.
+        let big = nonce() | 1 << 63;
+        let req = request(&anchor(), big, Some("1.3.6.1.4.1.99999.1")).unwrap();
         let top = whole(&req).unwrap();
         let mut it = Items::of(top);
         assert_eq!(it.take(INT, "v").unwrap().body, [1]);
@@ -1138,15 +1148,18 @@ mod tests {
             it.take(OID, "policy").unwrap().body,
             [0x2b, 6, 1, 4, 1, 0x86, 0x8d, 0x1f, 1]
         );
-        assert_eq!(it.take(INT, "nonce").unwrap().body, [0, 0x80, 0, 0, 0, 0, 0, 0, 1]);
+        let n = it.take(INT, "nonce").unwrap().body;
+        assert!(n.len() == 9 && n[0] == 0, "{n:?}");
+        assert_eq!(u64::from_be_bytes(n[1..].try_into().unwrap()), big);
         assert_eq!(it.take(BOOL, "certReq").unwrap().body, [0xff]);
         it.end("request").unwrap();
         // No policy: none in the request; a small nonce in its shortest form.
-        let req = request(&anchor(), 5, None).unwrap();
+        let small = nonce() % 100 + 1;
+        let req = request(&anchor(), small, None).unwrap();
         let mut it = Items::of(whole(&req).unwrap());
         it.take(INT, "v").unwrap();
         it.take(SEQ, "imprint").unwrap();
-        assert_eq!(it.take(INT, "nonce").unwrap().body, [5]);
+        assert_eq!(it.take(INT, "nonce").unwrap().body, [small as u8]);
         assert!(oid_body("1").is_err() && oid_body("3.1").is_err() && oid_body("1.2.x").is_err());
         assert_eq!(oid_body("2.999.3").unwrap(), [0x88, 0x37, 0x03]);
     }
@@ -1155,21 +1168,22 @@ mod tests {
     fn a_response_is_accepted_only_as_section_4_1_says() {
         let tok = include_bytes!("../../spec/tsa/rsa.tsr");
         let gen = parse_token(tok).unwrap().gen_time;
+        let n = nonce();
         // The fixture tokens carry no nonce (-no_nonce): refused, whatever else holds.
-        let e = accept_response(&response(0, tok), &anchor(), created(), 7, gen).unwrap_err();
+        let e = accept_response(&response(0, tok), &anchor(), created(), n, gen).unwrap_err();
         assert!(e.contains("nonce"), "{e}");
-        let e = accept_response(&response(2, &[]), &anchor(), created(), 7, gen).unwrap_err();
+        let e = accept_response(&response(2, &[]), &anchor(), created(), n, gen).unwrap_err();
         assert!(e.contains("refused") && e.contains("status 2"), "{e}");
         let mut refused = tlv(INT, &[2]);
         refused.extend(tlv(SEQ, &tlv(0x0c, b"bad message digest")));
-        let e = accept_response(&tlv(SEQ, &tlv(SEQ, &refused)), &anchor(), created(), 7, gen).unwrap_err();
+        let e = accept_response(&tlv(SEQ, &tlv(SEQ, &refused)), &anchor(), created(), n, gen).unwrap_err();
         assert!(e.contains("bad message digest"), "{e}");
-        let e = accept_response(&response(0, &[]), &anchor(), created(), 7, gen).unwrap_err();
+        let e = accept_response(&response(0, &[]), &anchor(), created(), n, gen).unwrap_err();
         assert!(e.contains("no token"), "{e}");
         let other = include_bytes!("../../spec/tsa/rsa-other-anchor.tsr");
-        let e = accept_response(&response(0, other), &anchor(), created(), 7, gen).unwrap_err();
+        let e = accept_response(&response(0, other), &anchor(), created(), n, gen).unwrap_err();
         assert!(e.contains("another digest"), "{e}");
-        assert!(accept_response(b"\x30\x80", &anchor(), created(), 7, gen).is_err());
+        assert!(accept_response(b"\x30\x80", &anchor(), created(), n, gen).is_err());
     }
 
     #[test]

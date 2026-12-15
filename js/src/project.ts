@@ -7,7 +7,15 @@ import * as path from "node:path";
 import guidance from "../../spec/guidance.json" with { type: "json" };
 
 export const LANGUAGES = ["python", "typescript", "javascript"] as const;
-export const FRAMEWORKS = ["plain", "langchain", "openai-agents", "vercel-ai", "agent-framework", "strands", "bedrock-agents"] as const;
+export const FRAMEWORKS = [
+  "plain",
+  "langchain",
+  "openai-agents",
+  "vercel-ai",
+  "agent-framework",
+  "strands",
+  "bedrock-agents",
+] as const;
 export type Language = (typeof LANGUAGES)[number];
 export type Framework = (typeof FRAMEWORKS)[number];
 

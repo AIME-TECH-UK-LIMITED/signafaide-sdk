@@ -211,7 +211,10 @@ describe("mcp server", () => {
     fs.writeFileSync(path.join(other, "pyproject.toml"), "");
     [out] = await call("signafaide_setup", { directory: other });
     expect(out).toContain("framework: langchain");
-    for (const [dep, fw] of [["agent-framework-core", "agent-framework"], ["strands-agents", "strands"]]) {
+    for (const [dep, fw] of [
+      ["agent-framework-core", "agent-framework"],
+      ["strands-agents", "strands"],
+    ]) {
       const dir = path.join(ctx.root, fw);
       fs.mkdirSync(dir);
       fs.writeFileSync(path.join(dir, "requirements.txt"), `${dep}\n`);
