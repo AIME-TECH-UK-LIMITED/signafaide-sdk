@@ -6,9 +6,12 @@ license = "Apache-2.0"
 description = "signafAIde protocol v1: canonical JSON, hashes, signatures, Merkle proofs, records and the verification-pack verifier"
 
 [features]
-default = ["drand"]
+default = ["drand", "tsa"]
 # BLS verification of drand quicknet rounds (pure Rust, builds for wasm32).
 drand = ["dep:drand-verify"]
+# RFC 3161 time-stamp tokens (spec 1.4 §4.1): RSA and ECDSA (P-256, P-384) signature checks. RustCrypto,
+# pure Rust, builds for wasm32. Without it a token is reported not checked, never verified.
+tsa = ["dep:rsa", "dep:p256", "dep:p384"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -26,6 +29,9 @@ zeroize = "1"
 base64 = "0.23"
 hex = "0.4"
 drand-verify = { version = "0.6", optional = true }
+rsa = { version = "0.10", optional = true, default-features = false, features = ["std", "pkcs1v15"] }
+p256 = { version = "0.14", optional = true, default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.14", optional = true, default-features = false, features = ["ecdsa"] }
 
 [[bin]]
 name = "gen-vectors"

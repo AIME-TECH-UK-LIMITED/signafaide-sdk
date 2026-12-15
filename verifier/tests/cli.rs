@@ -168,6 +168,7 @@ fn tool_coverage_is_reported_in_text_and_json() {
             "by_service",
             "service_keys_plain_http",
             "trust_embedded_agent_keys",
+            "tsa_roots",
         ]
         .iter()
         .any(|k| t.get(*k).is_some())
@@ -213,6 +214,56 @@ fn tool_coverage_is_reported_in_text_and_json() {
     }
     assert!(declared >= 5, "the tool-declaration variants ran: {declared}");
     assert_eq!(telemetry, 4, "the telemetry-note variants ran");
+}
+
+/// Spec 1.4: `--tsa-roots` gives the RFC 3161 trust anchors (PEM); without it a token is not checked.
+#[test]
+fn rfc3161_tokens_with_and_without_tsa_roots() {
+    let v = vectors();
+    let keys = tmp("keys-tsa.json", &v["keys_document"]);
+    let agents = tmp("agents-tsa.json", &v["agent_keys_document"]);
+    let roots = concat!(env!("CARGO_MANIFEST_DIR"), "/../spec/tsa/root-rsa.pem");
+    let by = |name: &str| {
+        v["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"].as_str().unwrap().starts_with(name))
+            .unwrap()
+            .clone()
+    };
+    let t = by("spec 1.4: an RFC 3161 token on the anchor, verified offline");
+    let pack = tmp("pack-tsa.json", &t["pack"]);
+    let (code, out) = run(&[
+        &pack,
+        "--keys",
+        &keys,
+        "--agent-keys",
+        &agents,
+        "--offline",
+        "--tsa-roots",
+        roots,
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out.lines().last(), t["expect"]["result_line"].as_str(), "{out}");
+    assert!(out.to_lowercase().contains("rfc3161@2026-"), "{out}");
+    let (code, out) = run(&[&pack, "--keys", &keys, "--agent-keys", &agents, "--offline"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("RFC 3161 token of anchor 1 not checked: no TSA trust anchor given"),
+        "{out}"
+    );
+    let (code, out) = run(&[
+        &pack,
+        "--keys",
+        &keys,
+        "--agent-keys",
+        &agents,
+        "--offline",
+        "--tsa-roots",
+        &keys,
+    ]);
+    assert_eq!(code, 2, "a file that holds no certificate is an input error: {out}");
 }
 
 #[test]

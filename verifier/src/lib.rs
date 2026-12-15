@@ -55,6 +55,9 @@ pub struct Inputs<'a> {
     pub keys_plain_http: bool,
     /// `agent_keys` came over plain http from a local address (not independent).
     pub agent_keys_plain_http: bool,
+    /// Spec 1.4: the RFC 3161 trust anchors (`--tsa-roots`), DER certificates; `None` when none
+    /// were given (a token is then never verified).
+    pub tsa_roots: Option<Vec<Vec<u8>>>,
 }
 
 /// True for `localhost` and loopback addresses: the only hosts plain http is accepted from.
@@ -119,6 +122,7 @@ pub fn verify_text(pack: &str, inputs: &Inputs) -> Result<Report> {
         service_keys_plain_http: inputs.keys_plain_http,
         agent_keys_plain_http: inputs.agent_keys_plain_http,
         by_service: false,
+        tsa_roots: inputs.tsa_roots.clone(),
     };
     verify_pack(&pack, &opts)
 }

@@ -584,6 +584,7 @@ fn build_with(mode: Build, contents: Vec<Sample>) -> Fixture {
             AnchorStatus::Pending
         },
         bitcoin_block: confirmed.then_some(900_000),
+        tsa: None,
     };
     // The public timestamp covers the anchor hash (§4), so it fixes keys_hash and created too.
     let anchor_hash = anchor.hash().unwrap();
@@ -726,6 +727,8 @@ pub struct Inputs {
     pub trust_embedded_keys: bool,
     /// Revoked ids applied besides the keys document's (a release's pinned revocations, §7).
     pub revoked: Option<Vec<String>>,
+    /// Spec 1.4: the RFC 3161 trust anchors (`--tsa-roots`), each a DER certificate in standard base64.
+    pub tsa_roots: Option<Vec<String>>,
 }
 
 impl Inputs {
@@ -736,6 +739,7 @@ impl Inputs {
             ("head", &self.head),
             ("bitcoin", &self.bitcoin),
             ("revoked", &self.revoked.as_ref().map(|r| json!(r))),
+            ("tsa_roots", &self.tsa_roots.as_ref().map(|r| json!(r))),
         ] {
             if let Some(v) = v {
                 into[k] = v.clone();
@@ -800,6 +804,11 @@ impl Inputs {
             bitcoin,
             by_service: flag("by_service"),
             service_keys_plain_http: flag("service_keys_plain_http"),
+            tsa_roots: entry.get("tsa_roots").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .map(|c| STANDARD.decode(c.as_str().unwrap()).unwrap())
+                    .collect()
+            }),
             ..Default::default()
         }
     }
@@ -896,6 +905,7 @@ pub fn tampered_packs() -> Vec<(&'static str, &'static str, Value, Inputs)> {
             ots: STANDARD.encode(pending_ots(&tree.root())),
             status: AnchorStatus::Pending,
             bitcoin_block: None,
+            tsa: None,
         };
         let anchor_sig = service_key().sign(Domain::Anchor, &anchor.hash().unwrap());
         serde_json::to_value(PackAnchor {
@@ -1073,6 +1083,7 @@ pub fn tampered_packs() -> Vec<(&'static str, &'static str, Value, Inputs)> {
         ("head_sig", "spec 1.1: local rules that no record of the pack names", checks_vectors::checks_pack(PackTamper::LocalRulesUnnamed), none()),
     ];
     out.extend(hybrid_tampered());
+    out.extend(tsa_tampered());
     out
 }
 
@@ -1299,7 +1310,118 @@ pub fn variants() -> Vec<(&'static str, Value, Inputs)> {
         ("spec 1.3: the held pack with identity statements: the report names each person's email beside the id", checks_vectors::checks_pack(PackTamper::HeldIdentities), none()),
     ];
     out.extend(hybrid_variants());
+    out.extend(tsa_variants());
     out
+}
+
+// --- spec 1.4: RFC 3161 tokens (§4.1), made by spec/tsa/make.sh -----------------------------
+
+pub const TSA_RSA: &[u8] = include_bytes!("../../spec/tsa/rsa.tsr");
+pub const TSA_EC: &[u8] = include_bytes!("../../spec/tsa/ec.tsr");
+pub const TSA_OTHER_ANCHOR: &[u8] = include_bytes!("../../spec/tsa/rsa-other-anchor.tsr");
+
+/// The certificates of a PEM file of spec/tsa, as `tsa_roots` holds them.
+pub fn tsa_roots(pem: &[u8]) -> Vec<String> {
+    crate::tsa::read_certificates(pem)
+        .unwrap()
+        .iter()
+        .map(|c| STANDARD.encode(c))
+        .collect()
+}
+
+fn with_token(pack: &Value, token: &[u8]) -> Value {
+    let mut p = pack.clone();
+    for a in p["anchors"].as_array_mut().unwrap() {
+        a["anchor"]["tsa"] = json!(STANDARD.encode(token));
+    }
+    p
+}
+
+/// A token with one byte of its GeneralizedTime changed (its TSTInfo then no longer has the
+/// hash its signed message-digest attribute holds).
+pub fn tsa_changed_time(token: &[u8]) -> Vec<u8> {
+    let mut t = token.to_vec();
+    let i = t.windows(2).position(|w| w == [0x18, 0x0f]).unwrap() + 2 + 13;
+    t[i] = if t[i] == b'0' { b'1' } else { b'0' };
+    t
+}
+
+/// Spec 1.4: packs with RFC 3161 tokens on their anchors.
+pub fn tsa_variants() -> Vec<(&'static str, Value, Inputs)> {
+    let valid = valid_fixture().pack;
+    let confirmed = build(Build::Confirmed).pack;
+    let rsa_roots = || Inputs {
+        tsa_roots: Some(tsa_roots(include_bytes!("../../spec/tsa/root-rsa.pem"))),
+        ..Inputs::default()
+    };
+    vec![
+        ("spec 1.4: an RFC 3161 token on the anchor, verified offline against the TSA's root: the anchor is fixed by it", with_token(&valid, TSA_RSA), rsa_roots()),
+        ("spec 1.4: an RFC 3161 token signed with ECDSA, its ESSCertID with SHA-1", with_token(&valid, TSA_EC), Inputs {
+            tsa_roots: Some(tsa_roots(include_bytes!("../../spec/tsa/root-ec.pem"))),
+            ..Inputs::default()
+        }),
+        ("spec 1.4: an RFC 3161 token with no trust anchor given: not checked, and the OpenTimestamps proof decides", with_token(&valid, TSA_RSA), Inputs::default()),
+        ("spec 1.4: an RFC 3161 token that does not chain to the trust anchor given: not checked", with_token(&valid, TSA_RSA), Inputs {
+            tsa_roots: Some(tsa_roots(include_bytes!("../../spec/tsa/other-root.pem"))),
+            ..Inputs::default()
+        }),
+        ("spec 1.4: an RFC 3161 token beside a proof that is confirmed, offline: the token fixes the anchor", with_token(&confirmed, TSA_RSA), rsa_roots()),
+    ]
+}
+
+/// Spec 1.4: anchors whose RFC 3161 token must fail check 11 (or check 10, when the anchor
+/// itself cannot be read).
+pub fn tsa_tampered() -> Vec<(&'static str, &'static str, Value, Inputs)> {
+    let valid = valid_fixture().pack;
+    let roots = || Inputs {
+        tsa_roots: Some(tsa_roots(include_bytes!("../../spec/tsa/root-rsa.pem"))),
+        ..Inputs::default()
+    };
+    let mut bad_sig = TSA_RSA.to_vec();
+    let n = bad_sig.len();
+    bad_sig[n - 10] ^= 0x01;
+    let mut null_tsa = valid.clone();
+    null_tsa["anchors"][0]["anchor"]["tsa"] = Value::Null;
+    let mut not_b64 = valid.clone();
+    not_b64["anchors"][0]["anchor"]["tsa"] = json!("not a token");
+    vec![
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token over another anchor's digest",
+            with_token(&valid, TSA_OTHER_ANCHOR),
+            roots(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token whose signature was changed",
+            with_token(&valid, &bad_sig),
+            roots(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token whose genTime was changed after it was signed",
+            with_token(&valid, &tsa_changed_time(TSA_RSA)),
+            roots(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token that is not base64",
+            not_b64,
+            roots(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token over another anchor's digest fails with no trust anchor given too",
+            with_token(&valid, TSA_OTHER_ANCHOR),
+            Inputs::default(),
+        ),
+        (
+            "anchor",
+            "spec 1.4: an anchor whose tsa is null",
+            null_tsa,
+            Inputs::default(),
+        ),
+    ]
 }
 
 /// The inputs of a hybrid fixture (1.2): the hybrid witness's keys and the given manifest.
@@ -1949,7 +2071,7 @@ pub fn generate() -> Value {
 
     let mut out = json!({
         "spec": "signafaide/v1",
-        "about": "Generated by signafaide-core (cargo run --bin gen-vectors). Every implementation must reproduce these values byte for byte. Strings named *_jcs are the exact canonical UTF-8 text. A tampered entry's or variant's inputs: keys, agent_keys (null: none), trust_embedded_agent_keys, head, bitcoin (height -> {hash, header} as an explorer serves them), by_service, service_keys_plain_http.",
+        "about": "Generated by signafaide-core (cargo run --bin gen-vectors). Every implementation must reproduce these values byte for byte. Strings named *_jcs are the exact canonical UTF-8 text. A tampered entry's or variant's inputs: keys, agent_keys (null: none), trust_embedded_agent_keys, head, bitcoin (height -> {hash, header} as an explorer serves them), by_service, service_keys_plain_http, tsa_roots (spec 1.4: the RFC 3161 trust anchors, DER certificates in standard base64).",
         "jcs": jcs_cases(),
         "jcs_note": "Numbers are judged by their literal: an integer literal (no fraction, no exponent) beyond ±(2^53-1) is rejected; every other literal is a double. Entries with exact_integer_only need a parser that keeps integer literals (Python json, a BigInt-aware JS parser); plain JSON.parse cannot run them. A JavaScript SDK canonicalizing its own values rejects integer-valued numbers with 2^53 <= |x| < 1e21, because JSON.stringify writes those as integer literals.",
         "sha256": [
