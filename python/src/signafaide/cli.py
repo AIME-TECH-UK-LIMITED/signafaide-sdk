@@ -396,6 +396,10 @@ def _verify_args(p: argparse.ArgumentParser) -> None:
         help="explorer API that confirms public timestamps (default https://mempool.space/api)",
     )
     p.add_argument("--offline", action="store_true", help="do not look up public timestamps (they show NOT CHECKED)")
+    p.add_argument(
+        "--tsa-roots",
+        help="PEM or DER certificates: the trust anchors of RFC 3161 tokens on the anchors (spec 1.4; no default)",
+    )
     p.add_argument("--content", help="chain .jsonl file or folder with the content (default: local .signafaide/chain)")
     p.add_argument(
         "--fail-on-pending-send",
@@ -420,6 +424,7 @@ def cmd_verify(a: argparse.Namespace) -> int:
             offline=a.offline,
             content=a.content,
             fail_on_pending_send=a.fail_on_pending_send,
+            tsa_roots=a.tsa_roots,
             **kw,
         )
     except (KeysRequired, SignafaideError, StateError, MlDsaUnavailable, OSError, ValueError) as e:
