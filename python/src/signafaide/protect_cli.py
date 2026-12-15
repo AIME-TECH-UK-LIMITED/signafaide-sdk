@@ -329,7 +329,30 @@ _TOOL_DECORATORS = {
     "langchain.tools.tool": "LangChain",
     "langchain_core.tools.tool": "LangChain",
     "agents.function_tool": "OpenAI Agents",
+    "agent_framework.tool": "Microsoft Agent Framework",
+    "agent_framework.ai_function": "Microsoft Agent Framework",
+    "strands.tool": "Strands Agents",
 }
+
+#: Modules whose ``tool`` (and Agent Framework's older ``ai_function``) decorator makes a tool, by
+#: the framework they belong to: a bare ``@tool`` is that framework's when the file imports it from
+#: there, else LangChain's.
+_TOOL_MODULES = {"agent_framework": "Microsoft Agent Framework", "strands": "Strands Agents"}
+
+
+def _imported_frameworks(mod: ast.Module) -> Dict[str, str]:
+    """The names a file imports from a framework of ``_TOOL_MODULES`` (``from strands import tool``,
+    ``from agent_framework import tool as af_tool``), each with its framework."""
+    out: Dict[str, str] = {}
+    for n in mod.body:
+        if isinstance(n, ast.ImportFrom) and n.module:
+            fw = _TOOL_MODULES.get(n.module.split(".")[0])
+            if fw is None:
+                continue
+            for a in n.names:
+                if a.name in ("tool", "ai_function", "FunctionTool"):
+                    out[a.asname or a.name] = fw
+    return out
 
 
 def name_words(name: str) -> List[str]:
@@ -430,10 +453,13 @@ def _deco_agent(d: Optional[ast.AST]) -> Optional[str]:
     return None
 
 
-def _framework(fn: ast.AST) -> Optional[str]:
-    """The framework a tool decorator names (``@tool``, ``@function_tool``, ``@mcp.tool()``)."""
+def _framework(fn: ast.AST, imports: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """The framework a tool decorator names (``@tool``, ``@function_tool``, ``@mcp.tool()``);
+    *imports* are the file's names from a framework (see ``_imported_frameworks``)."""
     for d in getattr(fn, "decorator_list", []):
         n = _deco_name(d)
+        if imports and n in imports and n != "FunctionTool":
+            return imports[n]
         if n in _TOOL_DECORATORS:
             return _TOOL_DECORATORS[n]
         if n.endswith(".tool") or n.endswith(".add_tool"):
@@ -504,7 +530,8 @@ def _params(fn: Any, classes: Dict[str, List[str]]) -> Tuple[List[str], bool, Li
 
 def find_tools(root: Path, only: Optional[str] = None) -> Found:
     """The tools of a Python project: functions with a tool decorator (LangChain ``@tool``, OpenAI
-    Agents ``@function_tool``, MCP ``@mcp.tool()``) or a signafaide one, anywhere; the functions a
+    Agents ``@function_tool``, Microsoft Agent Framework and Strands Agents ``@tool``, MCP
+    ``@mcp.tool()``) or a signafaide one, anywhere; the functions a
     module-level ``tools`` list or dict names, or ``StructuredTool.from_function(func=...)`` and
     ``Tool(func=...)`` name; the methods of a class named like tools; else the top-level
     functions of files named like tools."""
@@ -516,6 +543,7 @@ def find_tools(root: Path, only: Optional[str] = None) -> Found:
         except (OSError, SyntaxError, ValueError):
             continue
     classes = _object_classes(parsed)
+    imports = {f: _imported_frameworks(mod) for f, (_, mod) in parsed.items()}
 
     def defs(mod: ast.Module) -> Dict[str, Any]:
         return {n.name: n for n in mod.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
@@ -536,7 +564,7 @@ def find_tools(root: Path, only: Optional[str] = None) -> Found:
             obj,
             fields,
             shape,
-            _framework(fn),
+            _framework(fn, imports[f]),
             isinstance(fn, ast.AsyncFunctionDef),
             _deco_agent(_signafaide_deco(fn)),
         )
@@ -577,7 +605,7 @@ def find_tools(root: Path, only: Optional[str] = None) -> Found:
         # Functions with a tool decorator or a signafaide one, and the methods of tool classes.
         for node in ast.walk(mod):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
-                _framework(node) or _signafaide_deco(node) is not None
+                _framework(node, imports[f]) or _signafaide_deco(node) is not None
             ):
                 add(tool_of(f, text, node))
             elif isinstance(node, ast.ClassDef) and re.search(r"(Tools|Toolkit|Toolset)$", node.name):
@@ -598,7 +626,7 @@ def find_tools(root: Path, only: Optional[str] = None) -> Found:
                             fns[ref.id],
                             nm.value if isinstance(nm, ast.Constant) and isinstance(nm.value, str) else None,
                         )
-                        t.framework = "LangChain"
+                        t.framework = imports[f].get(callee, "LangChain")
                         add(t)
     if not tools or only:
         for f, (text, mod) in parsed.items():
