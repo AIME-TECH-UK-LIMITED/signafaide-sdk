@@ -48,13 +48,14 @@ fuzz_target!(|data: &[u8]| {
     let b64 = STANDARD.encode(data);
     let _ = verify_token(&b64, &ANCHOR, CREATED_MS, None);
     let _ = verify_token(&b64, &ANCHOR, CREATED_MS, Some(&ROOTS));
+    let _ = read_certificates(data);
     // The witness: the nonce it sent is the input's first 8 bytes (so the fuzzer can match a
     // token's nonce and reach the checks after it), the rest the TSA's answer, as a whole
     // TimeStampResp and wrapped as a granted one.
-    let (nonce, answer) = match data.split_first_chunk::<8>() {
-        Some((n, rest)) => (u64::from_be_bytes(*n), rest),
-        None => (data.iter().fold(0u64, |a, &b| (a << 8) | u64::from(b)), data),
+    let Some((n, answer)) = data.split_first_chunk::<8>() else {
+        return;
     };
+    let nonce = u64::from_be_bytes(*n);
     let mut resp = vec![0x30, 0x03, 0x02, 0x01, 0x00];
     resp.extend_from_slice(answer);
     let wrapped = sequence(&resp);
@@ -62,5 +63,4 @@ fuzz_target!(|data: &[u8]| {
         let _ = accept_response(r, &ANCHOR, CREATED_MS, nonce, CREATED_MS, None);
         let _ = accept_response(r, &ANCHOR, CREATED_MS, nonce, CREATED_MS, Some(&ROOTS));
     }
-    let _ = read_certificates(data);
 });
