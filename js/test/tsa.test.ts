@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { readCertificates, verifyToken } from "../src/tsa.js";
+import { readCertificates, tsaRules, verifyToken } from "../src/tsa.js";
 
 const TSA = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../spec/tsa");
 const ANCHOR = "4d13691174245d94af5643e0a5e225a8ee65590241f8cef84e676a2fc008846b";
@@ -54,5 +54,78 @@ describe("RFC 3161 tokens", () => {
     const pem = roots("root-rsa.pem");
     expect(readCertificates(pem[0])).toEqual(pem);
     expect(() => readCertificates(new TextEncoder().encode("{}"))).toThrow(/neither PEM nor DER|no certificate/);
+  });
+
+  const time = (tag: number, body: Uint8Array | string) => {
+    const b = typeof body === "string" ? new TextEncoder().encode(body) : body;
+    return tsaRules.asn1Time({ tag, body: b, raw: b });
+  };
+
+  it("reads year 0 as year 0 (Date.UTC read it as 1900), and only ASCII digits", () => {
+    expect(time(0x18, "00000101000000Z")).toBe(-62_167_219_200_000);
+    expect(time(0x18, "00991231235959.9Z")).toBe(-59_011_459_200_100);
+    expect(tsaRules.timeText(-62_167_219_200_000)).toBe("0000-01-01T00:00:00.000Z");
+    for (const [tag, body] of [
+      [0x18, new Uint8Array([0x31, 0x32, 0xe2, 0x82, 0xac, ...new TextEncoder().encode("0101000000Z")])],
+      [0x18, "+2020101000000Z"],
+      [0x17, "+61213000000Z"],
+      [0x17, " 61213000000Z"],
+    ] as const)
+      expect(() => time(tag, body)).toThrow(/malformed time/);
+    const der = bytes("rsa.tsr");
+    const i = Buffer.from(der).indexOf(Buffer.from([0x18, 0x0f])) + 2;
+    der.set(new TextEncoder().encode("0000"), i);
+    expect(verifyToken(Buffer.from(der).toString("base64"), ANCHOR, CREATED, roots("root-rsa.pem")).kind).toBe(
+      "failed",
+    );
+  });
+
+  it("takes an RSA exponent only odd, from 3 to 2^33 - 1, and a modulus of 2,048 to 8,192 bits", () => {
+    const u = (...b: number[]) => new Uint8Array(b);
+    expect([u(), u(0), u(0, 0), u(1, 0)].map(tsaRules.rsaBits)).toEqual([0, 0, 0, 9]);
+    const cases: [Uint8Array, boolean][] = [
+      [u(), false],
+      [u(0), false],
+      [u(1), false],
+      [u(2), false],
+      [u(3), true],
+      [u(4), false],
+      [u(1, 0, 1), true],
+      [u(0, 1, 0, 1), true],
+      [u(1, 0xff, 0xff, 0xff, 0xff), true], // 2^33 - 1
+      [u(2, 0, 0, 0, 1), false], // 2^33 + 1
+      [u(1, 0, 0, 0, 0, 0, 0, 0, 1), false],
+    ];
+    for (const [e, ok] of cases) expect(tsaRules.rsaExponentOk(e), String(e)).toBe(ok);
+    expect(verifyToken(token("edge-bigexp.tsr"), ANCHOR, CREATED, roots("edge-root.pem"))).toEqual({
+      kind: "failed",
+      why: "the TSA's signature does not verify",
+    });
+  });
+
+  it("refuses base64 with bits set past its end", () => {
+    const good = token("ec.tsr");
+    expect(good.endsWith("==")).toBe(true);
+    const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const i = good.replace(/=+$/, "").length - 1;
+    const bad = good.slice(0, i) + A[A.indexOf(good[i]) | 1] + good.slice(i + 1);
+    expect(Buffer.from(bad, "base64")).toEqual(Buffer.from(good, "base64"));
+    expect(verifyToken(bad, ANCHOR, CREATED, roots("root-ec.pem"))).toEqual({
+      kind: "failed",
+      why: "tsa is not standard base64",
+    });
+  });
+
+  it("uses an issuer only with keyCertSign, and no certificate with an unknown critical extension", () => {
+    const edge = roots("edge-root.pem");
+    expect(verifyToken(token("edge-ok.tsr"), ANCHOR, CREATED, edge).kind).toBe("verified");
+    const crit = verifyToken(token("edge-critical.tsr"), ANCHOR, CREATED, edge);
+    expect(crit.kind).toBe("not_checked");
+    expect(crit.kind === "not_checked" && crit.why).toContain("1.3.6.1.4.1.99999.2");
+    expect(verifyToken(token("edge-nokcs.tsr"), ANCHOR, CREATED, roots("edge-nokcs-root.pem"))).toEqual({
+      kind: "not_checked",
+      why: "the TSA's certificate does not chain to a TSA trust anchor given",
+    });
+    expect(verifyToken(token("edge-p521.tsr"), ANCHOR, CREATED, edge).kind).toBe("not_checked");
   });
 });

@@ -52,19 +52,19 @@ An agent that sends messages can be steered into sending to an address it read i
 - `not_in_instruction`: an instruction was given and the recipient is not in it;
 - `unknown`: no instruction was given, or the recipient cannot be read (a precompiled letter carries its address inside the PDF).
 
-An email address matches when the instruction holds the same address, letter case ignored; a phone number when it holds the same digits (`+44` and `0044` read as `0`); a letter when it holds the address's last line (the postcode, or the country for an address abroad), spaces and letter case ignored. The match is on text: it says whether the user named the recipient, not whether the recipient is right.
+An email address matches when the instruction holds the same address, letter case ignored; a phone number when it holds the same digits (`+44` and `0044` read as `0`); a letter, spaces and letter case ignored, when it holds the first address line (usually the recipient's name) and the postcode, the last line, which Notify requires to be a UK postcode for an address in the UK; for any other address (abroad, where the last line is the country, or BFPO), when it holds every address line. A country or a postcode alone is not enough: many people share one. The match is on text: it says whether the user named the recipient, not whether the recipient is right.
 
 ## Rule templates
 
 `templates/govuk-notify` in the SDK repository has two rules:
 
-- `signafaide.checks.json`: Block `notify_send_email`, `notify_send_sms` or `notify_send_letter` when `recipient_origin` is `"not_in_instruction"`. It runs on this machine, with no account.
-- `rules.json`: Hold any of the four sends for a person's approval when one agent makes more than 50 of one kind in an hour. Notify sends one message per call, so a bulk send is many calls; only the witness counts calls, so this rule is published with `signafaide rules publish templates/govuk-notify/rules.json`, or added in the console. It starts Calibrating.
+- `signafaide.checks.json`: Block `notify_send_email`, `notify_send_sms` or `notify_send_letter` when `recipient_origin` is not `"instruction"`: a recipient from anywhere else (`"not_in_instruction"`), and a send whose origin is `"unknown"` because no instruction was given, are both blocked. It runs on this machine, with no account.
+- `rules.json`, published at the witness with `signafaide rules publish templates/govuk-notify/rules.json` or added in the console: Hold any of the four sends for a person's approval when one agent makes more than 50 of one kind in an hour (Notify sends one message per call, so a bulk send is many calls, and only the witness counts calls; it starts Calibrating); and hold every precompiled letter for a person, since its address is inside the PDF and cannot be checked against the instruction (a hold is the witness's only, so this one is not in the checks file).
 
 From a run with the first rule On:
 
 ```text
-SignafaideBlocked: notify_send_email did not run: the rule on this machine blocked it ("Block notify_send_email, notify_send_sms or notify_send_letter when recipient_origin is "not_in_instruction""); signafAIde did not rule on it. To allow it, change the rule in signafaide.checks.json.
+SignafaideBlocked: notify_send_email did not run: the rule on this machine blocked it ("Block notify_send_email, notify_send_sms or notify_send_letter when recipient_origin is not "instruction""); signafAIde did not rule on it. To allow it, change the rule in signafaide.checks.json.
 ```
 
 ## What is recorded and what is not

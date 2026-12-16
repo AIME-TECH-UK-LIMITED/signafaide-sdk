@@ -6,6 +6,7 @@
 import { p256, p384 } from "@noble/curves/nist";
 import { sha1 } from "@noble/hashes/legacy";
 import { sha256, sha384, sha512 } from "@noble/hashes/sha2";
+import { base64Decode } from "./ots.js";
 
 /** The largest token (decoded) a verifier reads. */
 export const MAX_TOKEN_BYTES = 65_536;
@@ -115,8 +116,22 @@ const O = {
   TIME_STAMPING: "2b06010505070308",
   BASIC_CONSTRAINTS: "551d13",
   SUBJECT_KEY_ID: "551d0e",
+  KEY_USAGE: "551d0f",
+  AUTHORITY_KEY_ID: "551d23",
   COMMON_NAME: "550403",
 };
+/** The certificate extensions a verifier knows (§4.1): a certificate with any other one marked
+ * critical is not used (RFC 5280 §4.2). */
+const KNOWN_EXTENSIONS = new Set([
+  O.BASIC_CONSTRAINTS,
+  O.KEY_USAGE,
+  O.EXT_KEY_USAGE,
+  O.SUBJECT_KEY_ID,
+  O.AUTHORITY_KEY_ID,
+]);
+/** The largest RSA public exponent a verifier takes (§4.1): 2^33 - 1, as the Rust core. */
+const MAX_RSA_EXPONENT = (1n << 33n) - 1n;
+
 const RSA_SHA: Record<string, Hash> = {
   "2a864886f70d01010b": "sha256",
   "2a864886f70d01010c": "sha384",
@@ -167,6 +182,17 @@ function sigAlg(t: Tlv, d: Hash | null): ["rsa" | "ecdsa", Hash] | null {
   return null;
 }
 
+/** Days from 1970-01-01 to a proleptic Gregorian date, any year (Date.UTC reads years 0 to 99 as
+ * 1900 to 1999). */
+function daysFromCivil(y0: number, m: number, d: number): number {
+  const y = m <= 2 ? y0 - 1 : y0;
+  const era = Math.floor(y / 400);
+  const yoe = y - era * 400;
+  const doy = Math.floor((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5) + d - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146_097 + doe - 719_468;
+}
+
 function asn1Time(t: Tlv): number {
   const s = new TextDecoder("latin1").decode(t.body);
   let y: number;
@@ -190,7 +216,7 @@ function asn1Time(t: Tlv): number {
   }
   if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h <= 23 && mi <= 59 && se <= 59))
     throw new TsaError("the token is malformed: a malformed time");
-  return Date.UTC(y, mo - 1, d, h, mi, se) + msec;
+  return ((daysFromCivil(y, mo, d) * 24 + h) * 60 + mi) * 60_000 + se * 1000 + msec;
 }
 
 function bitString(t: Tlv): Uint8Array {
@@ -223,6 +249,36 @@ interface Cert {
   ca: boolean;
   eku: [boolean, string[]] | null;
   ski: Uint8Array | null;
+  /** Whether keyUsage holds keyCertSign; null when the extension is absent. */
+  keyCertSign: boolean | null;
+  /** The first critical extension that is not one of KNOWN_EXTENSIONS (hex of its OID). */
+  unknownCritical: string | null;
+}
+
+/** An OBJECT IDENTIFIER (hex of its body) in dotted form, for people. */
+function oidText(h: string): string {
+  const arcs: bigint[] = [];
+  let cur = 0n;
+  for (let i = 0; i < h.length; i += 2) {
+    const b = parseInt(h.slice(i, i + 2), 16);
+    cur = (cur << 7n) | BigInt(b & 0x7f);
+    if (!(b & 0x80)) {
+      arcs.push(cur);
+      cur = 0n;
+    }
+    if (cur > 0xffff_ffff_ffff_ffffn) return h;
+  }
+  if (!arcs.length) return h;
+  const first = arcs[0];
+  const head = first < 80n ? [first / 40n, first % 40n] : [2n, first - 80n];
+  return [...head, ...arcs.slice(1)].join(".");
+}
+
+/** Why a certificate cannot be used by this verifier, or null. */
+function unknownCritical(c: Cert): string | null {
+  return c.unknownCritical === null
+    ? null
+    : `unsupported: a certificate with a critical extension this verifier does not know (${oidText(c.unknownCritical)})`;
 }
 
 function publicKey(spki: Tlv): PubKey {
@@ -267,6 +323,8 @@ function cert(raw: Uint8Array): Cert {
   let ca = false;
   let eku: [boolean, string[]] | null = null;
   let ski: Uint8Array | null = null;
+  let keyCertSign: boolean | null = null;
+  let unknown: string | null = null;
   const ext = t.optional(0xa3);
   if (ext) {
     const seen: string[] = [];
@@ -279,7 +337,14 @@ function cert(raw: Uint8Array): Cert {
       x.end("a certificate extension");
       if (seen.includes(o)) throw new TsaError("the token is malformed: a certificate extension twice");
       seen.push(o);
-      if (o === O.BASIC_CONSTRAINTS) {
+      if (critical && unknown === null && !KNOWN_EXTENSIONS.has(o)) unknown = o;
+      if (o === O.KEY_USAGE) {
+        // A BIT STRING: its unused-bits count, then the bits; keyCertSign is bit 5.
+        const k = whole(v);
+        if (k.tag !== BITS || !k.body.length || k.body[0] > 7)
+          throw new TsaError("the token is malformed: a key usage");
+        keyCertSign = k.body.length > 1 && (k.body[1] & 0x04) !== 0;
+      } else if (o === O.BASIC_CONSTRAINTS) {
         const bc = new Items(whole(v)).optional(BOOL);
         ca = !!bc && bc.body.length === 1 && bc.body[0] === 0xff;
       } else if (o === O.EXT_KEY_USAGE) {
@@ -307,6 +372,8 @@ function cert(raw: Uint8Array): Cert {
     ca,
     eku,
     ski,
+    keyCertSign,
+    unknownCritical: unknown,
   };
 }
 
@@ -340,6 +407,22 @@ function modPow(base: bigint, exp: bigint, mod: bigint): bigint {
   return r;
 }
 
+/** The size of an RSA modulus in bits: 0 for an empty or zero one. */
+function rsaBits(n: Uint8Array): number {
+  const i = n.findIndex((b) => b !== 0);
+  return i < 0 ? 0 : (n.length - i) * 8 - (8 - n[i].toString(2).length);
+}
+
+/** Whether an RSA public exponent is one a verifier takes (§4.1): odd, from 3 to 2^33 - 1. A key
+ * with any other is not used: a signature checked with it does not verify. Judged on the bytes
+ * before any arithmetic, so a huge exponent costs nothing. */
+function rsaExponentOk(e: Uint8Array): boolean {
+  const i = e.findIndex((b) => b !== 0);
+  if (i < 0 || e.length - i > 8) return false;
+  const v = big(e.subarray(i));
+  return v >= 3n && v <= MAX_RSA_EXPONENT && v % 2n === 1n;
+}
+
 /** RSASSA-PKCS1-v1_5 verification (RFC 8017 §8.2.2) of `sig` over a message whose hash is `hashed`. */
 function rsaVerify(n: Uint8Array, e: Uint8Array, alg: Hash, hashed: Uint8Array, sig: Uint8Array): boolean {
   const k = n.length;
@@ -359,8 +442,9 @@ function rsaVerify(n: Uint8Array, e: Uint8Array, alg: Hash, hashed: Uint8Array, 
 function verifySig(key: PubKey, scheme: "rsa" | "ecdsa", alg: Hash, hashed: Uint8Array, sig: Uint8Array): boolean {
   if (key.kind === "other") throw new Unsupported("unsupported algorithm: the certificate's key");
   if (key.kind === "rsa" && scheme === "rsa") {
-    const bits = key.n.length * 8 - (key.n.length ? 8 - key.n[0].toString(2).length : 8);
+    const bits = rsaBits(key.n);
     if (bits < 2048 || bits > 8192) throw new Unsupported(`unsupported algorithm: an RSA key of ${bits} bits`);
+    if (!rsaExponentOk(key.e)) return false;
     return rsaVerify(key.n, key.e, alg, hashed, sig);
   }
   if ((key.kind === "p256" || key.kind === "p384") && scheme === "ecdsa") {
@@ -499,12 +583,14 @@ function parseToken(der: Uint8Array): Token {
   };
 }
 
+/** Standard base64 with padding, canonical only (bits past the end set make it not the base64 of
+ * any bytes), as the Rust core and the Python verifier decode it. */
 function b64(s: string): Uint8Array | null {
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(s)) return null;
-  const bin = atob(s);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+  try {
+    return base64Decode(s);
+  } catch {
+    return null;
+  }
 }
 
 /** A file of trust anchors: PEM certificates, or DER certificates one after another. Throws when
@@ -617,6 +703,8 @@ function check(der: Uint8Array, anchorHash: string, createdMs: number, roots: Ui
   if (roots === null) return { kind: "not_checked", why: "no TSA trust anchor given (--tsa-roots)" };
   const valid = (c: Cert) => c.notBefore <= gt && gt <= c.notAfter;
   if (!valid(signer)) return { kind: "not_checked", why: "the TSA's certificate was not valid at genTime" };
+  const signerWhy = unknownCritical(signer);
+  if (signerWhy) return { kind: "not_checked", why: signerWhy };
   const chain: Cert[] = [signer];
   let unsupported: string | null = null;
   while (chain.length <= MAX_CHAIN) {
@@ -625,7 +713,21 @@ function check(der: Uint8Array, anchorHash: string, createdMs: number, roots: Ui
       return { kind: "verified", timeMs: gt, time: timeText(gt), tsa: commonName(signer.subject) };
     let next: Cert | null = null;
     for (const cand of every) {
-      if (!eq(cand.subject, cur.issuer) || !cand.ca || !valid(cand) || chain.some((x) => eq(x.raw, cand.raw))) continue;
+      // An issuer is a CA (basicConstraints cA) whose keyUsage, when present, holds keyCertSign
+      // (RFC 5280 §6.1.4 (k), (n)).
+      if (
+        !eq(cand.subject, cur.issuer) ||
+        !cand.ca ||
+        cand.keyCertSign === false ||
+        !valid(cand) ||
+        chain.some((x) => eq(x.raw, cand.raw))
+      )
+        continue;
+      const why = unknownCritical(cand);
+      if (why) {
+        unsupported = why;
+        continue;
+      }
       try {
         if (issuedBy(cur, cand)) {
           next = cand;
@@ -644,3 +746,6 @@ function check(der: Uint8Array, anchorHash: string, createdMs: number, roots: Ui
     why: unsupported ?? "the TSA's certificate does not chain to a TSA trust anchor given",
   };
 }
+
+/** @internal The time and RSA key rules, for the tests. */
+export const tsaRules = { asn1Time, rsaBits, rsaExponentOk, timeText };

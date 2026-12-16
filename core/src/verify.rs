@@ -1443,10 +1443,10 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         .collect();
     let mut anchored: BTreeSet<Hash> = BTreeSet::new();
     let mut anchors: BTreeMap<u64, (Hash, Anchor)> = BTreeMap::new();
-    // The proofs of the anchors no verified RFC 3161 token fixes, and of those one does.
+    // The proofs of the anchors, apart from those a verified RFC 3161 token fixes while their
+    // proof is not confirmed (`fixed`).
     let mut proofs: Vec<Ots> = Vec::new();
     let mut fixed: Vec<Ots> = Vec::new();
-    let mut only_by_token = 0usize;
     let mut latest_token: Option<(i64, String, String)> = None;
     let mut tsa_notes: Vec<String> = Vec::new();
     for (i, raw) in pack.anchors.iter().enumerate() {
@@ -1520,15 +1520,10 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         }
         let by_token = matches!(token, Some(TsaResult::Verified { .. }));
         match ots_check(a, &ah, &opts.bitcoin) {
-            Ok(o) => {
-                if by_token && !matches!(o, Ots::Confirmed(_)) {
-                    only_by_token += 1;
-                } else if !by_token {
-                    proofs.push(o);
-                    continue;
-                }
-                fixed.push(o);
-            }
+            // Only an anchor its token fixes and its proof does not confirm is counted apart: a
+            // confirmed proof is reported with the others, token or not.
+            Ok(o) if by_token && !matches!(o, Ots::Confirmed(_)) => fixed.push(o),
+            Ok(o) => proofs.push(o),
             Err(e) => acc[10].fail(&item, e),
         }
     }
@@ -1573,18 +1568,15 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
             .push(format!("{} not yet anchored", plural(young, "batch", "batches")));
     }
     // Spec 1.4: every anchor fixed, at least one only by its RFC 3161 token.
-    if only_by_token > 0 && proofs.iter().all(|o| matches!(o, Ots::Confirmed(_))) {
+    if !fixed.is_empty() && proofs.iter().all(|o| matches!(o, Ots::Confirmed(_))) {
         let (_, time, tsa) = latest_token.clone().unwrap_or_default();
         acc[10].value = Some(format!("rfc3161@{time}"));
         acc[10].notes.push(format!(
-            "{only_by_token} of {} anchors fixed by an RFC 3161 token (TSA {tsa})",
+            "{} of {} anchors fixed by an RFC 3161 token (TSA {tsa})",
+            fixed.len(),
             proofs.len() + fixed.len()
         ));
     } else {
-        if proofs.is_empty() && !fixed.is_empty() {
-            // Every anchor has a token and a confirmed proof: reported as before 1.4.
-            proofs = std::mem::take(&mut fixed);
-        }
         report_ots(&mut acc, &proofs);
     }
     acc[10].notes.extend(tsa_notes);

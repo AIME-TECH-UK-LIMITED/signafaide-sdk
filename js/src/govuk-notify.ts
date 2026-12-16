@@ -18,6 +18,9 @@ export const NOTIFY_TOOL_NAMES = {
 
 type Method = keyof typeof NOTIFY_TOOL_NAMES;
 
+/** How many arguments each send of notifications-node-client takes. */
+const ARITY: Record<Method, number> = { sendEmail: 3, sendSms: 3, sendLetter: 2, sendPrecompiledLetter: 3 };
+
 /** Where a recipient came from (recorded as `recipient_origin` in the decision's input). */
 export type RecipientOrigin = "instruction" | "not_in_instruction" | "unknown";
 
@@ -72,6 +75,28 @@ function phonesIn(text: string): string[] {
   return out;
 }
 const ADDRESS_LINES = [1, 2, 3, 4, 5, 6, 7].map((i) => `address_line_${i}`);
+/** A UK postcode, spaces removed and in capitals (the outward code, then the inward code). */
+const UK_POSTCODE = /^(?:GIR0AA|[A-Z]{1,2}[0-9][A-Z0-9]?[0-9][A-Z]{2})$/;
+
+/** Whether `instruction` holds `line`, spaces and letter case ignored, not as part of a longer word
+ * or number. */
+function addressLineIn(line: string, instruction: string): boolean {
+  const chars = [...line].filter((c) => !/\s/.test(c));
+  const esc = (c: string) => c.replace(/[.*+?^${}()|[\]\\/-]/g, (m) => "\\" + m);
+  return new RegExp(`(?<![0-9A-Za-z])${chars.map(esc).join("\\s*")}(?![0-9A-Za-z])`, "i").test(instruction);
+}
+
+/** The address lines a letter's instruction must hold: the first line and the postcode for an
+ * address in the UK (its last line a UK postcode), every line for any other (abroad, BFPO). */
+function letterLinesNeeded(personalisation: Record<string, unknown>): string[] {
+  const lines = ADDRESS_LINES.map((k) => personalisation[k])
+    .filter((x): x is string => typeof x === "string" && x.trim() !== "")
+    .map((x) => x.trim());
+  if (!lines.length) return [];
+  const last = lines[lines.length - 1];
+  if (UK_POSTCODE.test(last.replace(/\s+/g, "").toUpperCase())) return [...new Set([lines[0], last])];
+  return lines;
+}
 
 /** A phone number as digits, in the national form for a UK number. */
 function digits(phone: string): string {
@@ -102,18 +127,9 @@ export function recipientOrigin(
     return found.has(digits(recipient)) ? "instruction" : "not_in_instruction";
   }
   if (kind === "letter" && recipient && typeof recipient === "object" && !Array.isArray(recipient)) {
-    const r = recipient as Record<string, unknown>;
-    const lines = ADDRESS_LINES.map((k) => r[k]);
-    const last =
-      lines
-        .reverse()
-        .find((x): x is string => typeof x === "string" && x.trim() !== "")
-        ?.trim() ?? "";
-    const chars = [...last].filter((c) => !/\s/.test(c));
-    if (!chars.length) return "unknown";
-    const esc = (c: string) => c.replace(/[.*+?^${}()|[\]\\/-]/g, (m) => "\\" + m);
-    const pattern = new RegExp(`(?<![0-9A-Za-z])${chars.map(esc).join("\\s*")}(?![0-9A-Za-z])`, "i");
-    return pattern.test(instruction) ? "instruction" : "not_in_instruction";
+    const needed = letterLinesNeeded(recipient as Record<string, unknown>);
+    if (!needed.length) return "unknown";
+    return needed.every((line) => addressLineIn(line, instruction)) ? "instruction" : "not_in_instruction";
   }
   return "unknown";
 }
@@ -200,6 +216,13 @@ export function wrapNotify<T extends object>(client: T, opts: NotifyOptions = {}
     const spec = specs.get(m)!;
     const inner = c[m] as (...args: unknown[]) => unknown;
     senders.set(m, (...args: unknown[]) => {
+      // Fail closed: a call with arguments the wrapper does not read is neither sent nor recorded.
+      if (args.length > ARITY[m])
+        return Promise.reject(
+          new TypeError(
+            `${m}() takes at most ${ARITY[m]} arguments (${args.length} given); signafAIde did not send it`,
+          ),
+        );
       const input = inputOf(m, args);
       const kind =
         m === "sendEmail" ? "email" : m === "sendSms" ? "sms" : m === "sendLetter" ? "letter" : "precompiled";

@@ -844,6 +844,7 @@ dependencies = [
 name = "signafaide-core-fuzz"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "libfuzzer-sys",
  "serde_json",
  "signafaide-core",

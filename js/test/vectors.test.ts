@@ -391,7 +391,7 @@ describe.skipIf(!v)("spec/vectors.json", () => {
   });
 
   it("tampered packs fail at the expected check", () => {
-    expect(v.tampered.length).toBe(95);
+    expect(v.tampered.length).toBe(101);
     for (const c of v.tampered) {
       const r = verifyPack(c.pack, ...inputs(c, { drand }));
       expect(r.firstFailed(), c.tamper).toBe(c.first_failed);

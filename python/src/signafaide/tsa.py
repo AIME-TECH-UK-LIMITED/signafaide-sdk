@@ -4,9 +4,7 @@ verifier make them. The signature arithmetic is OpenSSL's, through ``cryptograph
 
 from __future__ import annotations
 
-import base64
 import binascii
-import calendar
 import hashlib
 import re
 from typing import List, Optional, Sequence, Tuple
@@ -15,6 +13,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
+
+from .crypto import b64_standard_decode
 
 #: The largest token (decoded) a verifier reads.
 MAX_TOKEN_BYTES = 65_536
@@ -57,6 +57,13 @@ EXT_KEY_USAGE = _o(0x55, 0x1D, 0x25)
 TIME_STAMPING = _o(0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08)
 BASIC_CONSTRAINTS = _o(0x55, 0x1D, 0x13)
 SUBJECT_KEY_ID = _o(0x55, 0x1D, 0x0E)
+KEY_USAGE = _o(0x55, 0x1D, 0x0F)
+AUTHORITY_KEY_ID = _o(0x55, 0x1D, 0x23)
+#: The certificate extensions a verifier knows (§4.1): a certificate with any other one marked
+#: critical is not used (RFC 5280 §4.2).
+KNOWN_EXTENSIONS = (BASIC_CONSTRAINTS, KEY_USAGE, EXT_KEY_USAGE, SUBJECT_KEY_ID, AUTHORITY_KEY_ID)
+#: The largest RSA public exponent a verifier takes (§4.1): 2^33 - 1, as the Rust core.
+MAX_RSA_EXPONENT = (1 << 33) - 1
 COMMON_NAME = _o(0x55, 0x04, 0x03)
 
 _HASHES = {"sha1": hashes.SHA1, "sha256": hashes.SHA256, "sha384": hashes.SHA384, "sha512": hashes.SHA512}
@@ -184,6 +191,28 @@ def _h(alg: str, data: bytes) -> bytes:
     return hashlib.new(alg, data).digest()
 
 
+def _days_from_civil(y: int, m: int, d: int) -> int:
+    """Days from 1970-01-01 to a proleptic Gregorian date (any year, 0 included)."""
+    y = y - 1 if m <= 2 else y
+    era = y // 400  # floor division: no adjustment for negative years
+    yoe = y - era * 400
+    doy = (153 * (m - 3 if m > 2 else m + 9) + 2) // 5 + d - 1
+    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146_097 + doe - 719_468
+
+
+def _civil_from_days(z: int) -> Tuple[int, int, int]:
+    z += 719_468
+    era = z // 146_097
+    doe = z - era * 146_097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146_096) // 365
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    d = doy - (153 * mp + 2) // 5 + 1
+    m = mp + 3 if mp < 10 else mp - 9
+    return yoe + era * 400 + (1 if m <= 2 else 0), m, d
+
+
 def _asn1_time(t: Tlv) -> int:
     try:
         s = t.body.decode("ascii")
@@ -207,7 +236,8 @@ def _asn1_time(t: Tlv) -> int:
         ms = int(tail[1:4].ljust(3, "0"))
     if not (1 <= mo <= 12 and 1 <= d <= 31 and h <= 23 and mi <= 59 and se <= 59):
         raise TsaError("the token is malformed: a malformed time")
-    return calendar.timegm((y, mo, d, h, mi, se, 0, 0, 0)) * 1000 + ms
+    # Not calendar.timegm: it refuses year 0, which a GeneralizedTime can hold (§4.1).
+    return ((_days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60_000 + se * 1000 + ms
 
 
 def _bit_string(t: Tlv) -> bytes:
@@ -237,6 +267,8 @@ class Cert:
         "ca",
         "eku",
         "ski",
+        "key_cert_sign",
+        "unknown_critical",
     )
 
 
@@ -280,7 +312,7 @@ def _cert(raw: bytes) -> Cert:
     c.key = _public_key(t.take(SEQ, "a certificate key"))
     t.optional(0x81)
     t.optional(0x82)
-    c.ca, c.eku, c.ski = False, None, None
+    c.ca, c.eku, c.ski, c.key_cert_sign, c.unknown_critical = False, None, None, None, None
     ext = t.optional(0xA3)
     if ext is not None:
         seen: List[bytes] = []
@@ -294,7 +326,15 @@ def _cert(raw: bytes) -> Cert:
             if o in seen:
                 raise TsaError("the token is malformed: a certificate extension twice")
             seen.append(o)
-            if o == BASIC_CONSTRAINTS:
+            if critical and c.unknown_critical is None and o not in KNOWN_EXTENSIONS:
+                c.unknown_critical = o
+            if o == KEY_USAGE:
+                # A BIT STRING: its unused-bits count, then the bits; keyCertSign is bit 5.
+                k = _whole(v)
+                if k.tag != BITS or not k.body or k.body[0] > 7:
+                    raise TsaError("the token is malformed: a key usage")
+                c.key_cert_sign = len(k.body) > 1 and bool(k.body[1] & 0x04)
+            elif o == BASIC_CONSTRAINTS:
                 bc = _Items(_whole(v)).optional(BOOL)
                 c.ca = bc is not None and bc.body == b"\xff"
             elif o == EXT_KEY_USAGE:
@@ -330,6 +370,47 @@ class Unsupported(Exception):
     pass
 
 
+def _oid_text(o: bytes) -> str:
+    """An OBJECT IDENTIFIER's body in dotted form, for people."""
+    arcs: List[int] = []
+    cur = 0
+    for b in o:
+        cur = (cur << 7) | (b & 0x7F)
+        if not b & 0x80:
+            arcs.append(cur)
+            cur = 0
+        if cur > 0xFFFF_FFFF_FFFF_FFFF:
+            return o.hex()
+    if not arcs:
+        return o.hex()
+    first = arcs[0]
+    head = [first // 40, first % 40] if first < 80 else [2, first - 80]
+    return ".".join(str(x) for x in head + arcs[1:])
+
+
+def _unknown_critical(c: Cert) -> Optional[str]:
+    """Why a certificate cannot be used by this verifier, or None."""
+    if c.unknown_critical is None:
+        return None
+    return f"unsupported: a certificate with a critical extension this verifier does not know ({_oid_text(c.unknown_critical)})"
+
+
+def _rsa_bits(n: bytes) -> int:
+    """The size of an RSA modulus in bits: 0 for an empty or zero one."""
+    return int.from_bytes(n, "big").bit_length()
+
+
+def _rsa_exponent_ok(e: bytes) -> bool:
+    """Whether an RSA public exponent is one a verifier takes (§4.1): odd, from 3 to 2^33 - 1. A key
+    with any other is not used: a signature checked with it does not verify. Judged on the bytes
+    before any arithmetic, so a huge exponent costs nothing."""
+    e = e.lstrip(b"\x00")
+    if len(e) > 8:
+        return False
+    v = int.from_bytes(e, "big")
+    return 3 <= v <= MAX_RSA_EXPONENT and v % 2 == 1
+
+
 def _verify_sig(key: tuple, scheme: str, alg: str, hashed: bytes, sig: bytes) -> bool:
     """Whether *key* verifies *sig* over a message whose *alg* hash is *hashed*. Raises
     :class:`Unsupported` for a key or scheme this verifier lacks."""
@@ -337,9 +418,11 @@ def _verify_sig(key: tuple, scheme: str, alg: str, hashed: bytes, sig: bytes) ->
         raise Unsupported("unsupported algorithm: the certificate's key")
     if key[0] == "rsa" and scheme == "rsa":
         n = key[1]
-        bits = len(n) * 8 - (8 - n[0].bit_length() if n else 8)
+        bits = _rsa_bits(n)
         if not 2048 <= bits <= 8192:
             raise Unsupported(f"unsupported algorithm: an RSA key of {bits} bits")
+        if not _rsa_exponent_ok(key[2]):
+            return False
         try:
             pk = rsa.RSAPublicNumbers(int.from_bytes(key[2], "big"), int.from_bytes(n, "big")).public_key()
             pk.verify(sig, hashed, padding.PKCS1v15(), Prehashed(_HASHES[alg]()))
@@ -493,10 +576,10 @@ def read_certificates(data: bytes) -> List[bytes]:
             if "-----END CERTIFICATE-----" not in body:
                 raise ValueError("a PEM certificate without its END line")
             j = body.index("-----END CERTIFICATE-----")
-            try:
-                out.append(base64.b64decode("".join(body[:j].split()), validate=True))
-            except (binascii.Error, ValueError):
-                raise ValueError("a PEM certificate that is not base64") from None
+            der = _b64("".join(body[:j].split()))
+            if der is None:
+                raise ValueError("a PEM certificate that is not base64")
+            out.append(der)
             rest = body[j + 25 :]
     else:
         rest_b = data
@@ -517,19 +600,27 @@ def read_certificates(data: bytes) -> List[bytes]:
 
 
 def _time_text(ms: int) -> str:
-    import time as _t
+    """``YYYY-MM-DDTHH:MM:SS.mmmZ`` for any year a token can hold (year 0 included)."""
+    days, rest = divmod(ms, 86_400_000)
+    y, m, d = _civil_from_days(days)
+    s, milli = divmod(rest, 1000)
+    return f"{y:04d}-{m:02d}-{d:02d}T{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}.{milli:03d}Z"
 
-    return _t.strftime("%Y-%m-%dT%H:%M:%S", _t.gmtime(ms // 1000)) + f".{ms % 1000:03d}Z"
+
+def _b64(text: object) -> Optional[bytes]:
+    """Standard base64 with padding, canonical only (bits past the end set make it not the base64
+    of any bytes), as the Rust core and the TypeScript verifier decode it."""
+    try:
+        return b64_standard_decode(text)
+    except (binascii.Error, ValueError):
+        return None
 
 
 def verify_token(token_b64: str, anchor_hash: bytes, created_ms: int, roots: Optional[Sequence[bytes]]) -> tuple:
     """Verify an anchor's ``tsa`` (§4.1): ``("verified", time_ms, time, tsa)``,
     ``("not_checked", why)`` or ``("failed", why)``. *roots* are the auditor's trust anchors
     (``--tsa-roots``), None when none were given."""
-    try:
-        der = base64.b64decode(token_b64, validate=True) if isinstance(token_b64, str) else None
-    except (binascii.Error, ValueError):
-        der = None
+    der = _b64(token_b64)
     if der is None:
         return ("failed", "tsa is not standard base64")
     if len(der) > MAX_TOKEN_BYTES:
@@ -591,6 +682,9 @@ def _check(der: bytes, anchor_hash: bytes, created_ms: int, roots: Optional[Sequ
 
     if not valid(signer):
         return ("not_checked", "the TSA's certificate was not valid at genTime")
+    why = _unknown_critical(signer)
+    if why:
+        return ("not_checked", why)
     chain = [signer]
     unsupported = None
     while len(chain) <= MAX_CHAIN:
@@ -599,7 +693,19 @@ def _check(der: bytes, anchor_hash: bytes, created_ms: int, roots: Optional[Sequ
             return ("verified", gt, _time_text(gt), _common_name(signer.subject))
         nxt = None
         for cand in every:
-            if cand.subject != cur.issuer or not cand.ca or not valid(cand) or any(x.raw == cand.raw for x in chain):
+            # An issuer is a CA (basicConstraints cA) whose keyUsage, when present, holds
+            # keyCertSign (RFC 5280 §6.1.4 (k), (n)).
+            if (
+                cand.subject != cur.issuer
+                or not cand.ca
+                or cand.key_cert_sign is False
+                or not valid(cand)
+                or any(x.raw == cand.raw for x in chain)
+            ):
+                continue
+            why = _unknown_critical(cand)
+            if why:
+                unsupported = why
                 continue
             try:
                 if _issued_by(cur, cand):

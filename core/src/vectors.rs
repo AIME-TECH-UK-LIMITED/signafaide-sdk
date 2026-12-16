@@ -956,6 +956,10 @@ pub fn tampered_packs() -> Vec<(&'static str, &'static str, Value, Inputs)> {
         ("anchor", "two different signed anchors with the same seq", edit(&|p| p["anchors"].as_array_mut().unwrap().push(duplicate_anchor.clone())), none()),
         ("ots", "the OTS proof timestamps the anchor root, not the anchor hash (which commits to keys_hash)", build(Build::OtsForOtherDigest).pack, none()),
         ("ots", "the OTS proof has more operations and attestations than allowed", edit(&|p| p["anchors"][0]["anchor"]["ots"] = json!(STANDARD.encode(oversized_ots(&root)))), none()),
+        ("ots", "the OTS proof's standard base64 has a bit set past its end", edit(&|p| {
+            let ots = STANDARD.decode(p["anchors"][0]["anchor"]["ots"].as_str().unwrap()).unwrap();
+            p["anchors"][0]["anchor"]["ots"] = json!(b64_trailing_bits(&ots));
+        }), none()),
         ("ots", "the proof claims a Bitcoin block whose header has another Merkle root", confirmed.clone(), Inputs {
             bitcoin: Some(json!({"900000": header_json(&sha256(b"another block").0)})),
             ..none()
@@ -1346,6 +1350,88 @@ pub fn tsa_changed_time(token: &[u8]) -> Vec<u8> {
     t
 }
 
+/// `rsa.tsr` with the start of its intermediate certificate's notBefore replaced by `junk`
+/// (the same number of bytes, so the DER stays whole): a certificate of the token that is not the
+/// signer's, so only the reading of its time decides.
+pub fn tsa_inter_time_changed(junk: &[u8]) -> Vec<u8> {
+    let inter = crate::tsa::read_certificates(include_bytes!("../../spec/tsa/inter-rsa.pem")).unwrap();
+    let mut t = TSA_RSA.to_vec();
+    let at = t
+        .windows(inter[0].len())
+        .position(|w| w == inter[0].as_slice())
+        .unwrap();
+    let i = at + t[at..].windows(2).position(|w| w == [0x17, 0x0d]).unwrap() + 2;
+    t[i..i + junk.len()].copy_from_slice(junk);
+    t
+}
+
+/// A token with its genTime's year changed to `year` (four digits) after it was signed.
+pub fn tsa_gen_time_year(token: &[u8], year: &[u8; 4]) -> Vec<u8> {
+    let mut t = token.to_vec();
+    let i = t.windows(2).position(|w| w == [0x18, 0x0f]).unwrap() + 2;
+    t[i..i + 4].copy_from_slice(year);
+    t
+}
+
+/// The standard base64 of `token` (whose length is not a multiple of 3) with a bit set past its
+/// end, in the last character before the padding: the same bytes to a lenient decoder, but not
+/// the standard base64 of any bytes (`ots` §4, `tsa` §4.1).
+pub fn b64_trailing_bits(token: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    assert!(!token.len().is_multiple_of(3));
+    let mut s = STANDARD.encode(token);
+    let i = s.trim_end_matches('=').len() - 1;
+    let v = ALPHABET.iter().position(|c| *c == s.as_bytes()[i]).unwrap();
+    s.replace_range(i..=i, &char::from(ALPHABET[v | 1]).to_string());
+    s
+}
+
+/// Spec 1.4, check 11 when only some anchors carry a token: anchor 1 (the vectors' anchor) with
+/// the RSA token and a proof confirmed at block 900,000, and anchor 2, over batch 2 again, with no
+/// token and a proof confirmed at block 899,000. The pack, and the two block headers.
+pub fn tsa_two_anchors() -> (Value, Value) {
+    let fx = build(Build::Confirmed);
+    let (sk, entry) = (service_key(), service_key_entry());
+    let first = fx.anchor.anchor.hash().unwrap();
+    let (bh, _) = fx.anchor.paths.iter().find(|(_, p)| p.index == 1).unwrap();
+    let tree = Tree::new(std::slice::from_ref(bh)).unwrap();
+    let created = "2026-11-13T11:30:00.000Z";
+    let mut second = Anchor {
+        v: 1,
+        seq: 2,
+        prev: Some(first),
+        root: tree.root(),
+        size: 1,
+        created: created.into(),
+        keys_hash: service_keys_hash(std::slice::from_ref(&entry), time::parse(created).unwrap()).unwrap(),
+        ots: String::new(),
+        status: AnchorStatus::Confirmed,
+        bitcoin_block: Some(899_000),
+        tsa: None,
+    };
+    let h = second.hash().unwrap();
+    second.ots = STANDARD.encode(confirmed_ots(&h, 899_000));
+    let anchor = PackAnchor {
+        anchor: second,
+        anchor_sig: sk.sign(Domain::Anchor, &h),
+        paths: BTreeMap::from([(
+            *bh,
+            AnchorPath {
+                index: 0,
+                path: tree.path(0),
+            },
+        )]),
+    };
+    let mut pack = with_token(&fx.pack, TSA_RSA);
+    pack["anchors"].as_array_mut().unwrap().push(json!(anchor));
+    sign_export_with(&mut pack, &sk);
+    let headers = json!({
+        "900000": header_json(&confirmed_block_root(&first)),
+        "899000": header_json(&confirmed_block_root(&h)),
+    });
+    (pack, headers)
+}
+
 /// Spec 1.4: packs with RFC 3161 tokens on their anchors.
 pub fn tsa_variants() -> Vec<(&'static str, Value, Inputs)> {
     let valid = valid_fixture().pack;
@@ -1354,6 +1440,7 @@ pub fn tsa_variants() -> Vec<(&'static str, Value, Inputs)> {
         tsa_roots: Some(tsa_roots(include_bytes!("../../spec/tsa/root-rsa.pem"))),
         ..Inputs::default()
     };
+    let (two, headers) = tsa_two_anchors();
     vec![
         ("spec 1.4: an RFC 3161 token on the anchor, verified offline against the TSA's root: the anchor is fixed by it", with_token(&valid, TSA_RSA), rsa_roots()),
         ("spec 1.4: an RFC 3161 token signed with ECDSA, its ESSCertID with SHA-1", with_token(&valid, TSA_EC), Inputs {
@@ -1366,7 +1453,33 @@ pub fn tsa_variants() -> Vec<(&'static str, Value, Inputs)> {
             ..Inputs::default()
         }),
         ("spec 1.4: an RFC 3161 token beside a proof that is confirmed, offline: the token fixes the anchor", with_token(&confirmed, TSA_RSA), rsa_roots()),
+        ("spec 1.4: an RFC 3161 token whose signer certificate has a critical extension no verifier knows: not checked", with_token(&valid, TSA_EDGE_CRITICAL), edge_roots()),
+        ("spec 1.4: an RFC 3161 token whose chain goes through a root whose key usage has no keyCertSign: not checked", with_token(&valid, TSA_EDGE_NOKCS), Inputs {
+            tsa_roots: Some(tsa_roots(include_bytes!("../../spec/tsa/edge-nokcs-root.pem"))),
+            ..Inputs::default()
+        }),
+        ("spec 1.4: an RFC 3161 token signed with ECDSA on P-521, not an algorithm of 1.4: not checked", with_token(&valid, TSA_EDGE_P521), edge_roots()),
+        ("spec 1.4: two anchors, only the first with a token, both proofs confirmed and checked: the latest block is reported", two.clone(), Inputs {
+            bitcoin: Some(headers.clone()),
+            ..rsa_roots()
+        }),
+        ("spec 1.4: two anchors, only the first with a token, both proofs confirmed and checked, no trust anchor given", two, Inputs {
+            bitcoin: Some(headers),
+            ..Inputs::default()
+        }),
     ]
+}
+
+pub const TSA_EDGE_BIGEXP: &[u8] = include_bytes!("../../spec/tsa/edge-bigexp.tsr");
+pub const TSA_EDGE_CRITICAL: &[u8] = include_bytes!("../../spec/tsa/edge-critical.tsr");
+pub const TSA_EDGE_NOKCS: &[u8] = include_bytes!("../../spec/tsa/edge-nokcs.tsr");
+pub const TSA_EDGE_P521: &[u8] = include_bytes!("../../spec/tsa/edge-p521.tsr");
+
+fn edge_roots() -> Inputs {
+    Inputs {
+        tsa_roots: Some(tsa_roots(include_bytes!("../../spec/tsa/edge-root.pem"))),
+        ..Inputs::default()
+    }
 }
 
 /// Spec 1.4: anchors whose RFC 3161 token must fail check 11 (or check 10, when the anchor
@@ -1384,6 +1497,12 @@ pub fn tsa_tampered() -> Vec<(&'static str, &'static str, Value, Inputs)> {
     null_tsa["anchors"][0]["anchor"]["tsa"] = Value::Null;
     let mut not_b64 = valid.clone();
     not_b64["anchors"][0]["anchor"]["tsa"] = json!("not a token");
+    let mut trailing = valid.clone();
+    trailing["anchors"][0]["anchor"]["tsa"] = json!(b64_trailing_bits(TSA_EC));
+    let ec_roots = Inputs {
+        tsa_roots: Some(tsa_roots(include_bytes!("../../spec/tsa/root-ec.pem"))),
+        ..Inputs::default()
+    };
     vec![
         (
             "ots",
@@ -1414,6 +1533,36 @@ pub fn tsa_tampered() -> Vec<(&'static str, &'static str, Value, Inputs)> {
             "spec 1.4: an RFC 3161 token over another anchor's digest fails with no trust anchor given too",
             with_token(&valid, TSA_OTHER_ANCHOR),
             Inputs::default(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token whose standard base64 has a bit set past its end",
+            trailing,
+            ec_roots,
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token with a certificate whose time holds a multi-byte character where a digit belongs",
+            with_token(&valid, &tsa_inter_time_changed(b"\xe2\x82\xac")),
+            roots(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token with a certificate whose year starts with a sign",
+            with_token(&valid, &tsa_inter_time_changed(b"+")),
+            roots(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token whose genTime is in year 0 (changed after it was signed)",
+            with_token(&valid, &tsa_gen_time_year(TSA_RSA, b"0000")),
+            roots(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token signed with an RSA key whose public exponent is 2^33 + 1",
+            with_token(&valid, TSA_EDGE_BIGEXP),
+            edge_roots(),
         ),
         (
             "anchor",

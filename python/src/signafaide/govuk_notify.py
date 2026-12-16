@@ -11,8 +11,9 @@ sends through the Notify client, with where the recipient came from.
 The wrapper records the four send calls of the client the way ``wrap_tools`` records a tool: a
 ``decision`` before the call and an ``outcome`` after it, with the tool-call checks, rules and
 (``strict=True``) the witness's ruling in between. Everything else on the client passes through
-unrecorded. The Notify client is not a dependency of signafAIde: any object with these methods is
-wrapped.
+unrecorded. A send called with more positional arguments than the client's method takes is refused
+with a TypeError before anything is sent or recorded, so no send gets past the record. The Notify
+client is not a dependency of signafAIde: any object with these methods is wrapped.
 
 Each call is recorded under a fixed tool name, the same in the Python and TypeScript SDKs, so one
 rule names it in both:
@@ -37,11 +38,13 @@ wrapper records the origin as a field of the decision's input, ``recipient_origi
 
 An email address matches when the instruction holds the same address (letter case ignored); a
 phone number when the instruction holds the same digits (``+44`` and ``0044`` read as ``0``); a
-letter when the instruction holds the address's last line (Notify requires it to be the postcode,
-or the country for an address abroad), spaces and letter case ignored. Because the origin is a
-field, a rule decides what to do with it, On or Calibrating like any other rule, for example
-``Block notify_send_email when recipient_origin is "not_in_instruction"`` in
-``signafaide.checks.json`` (``templates/govuk-notify`` has it).
+letter, spaces and letter case ignored, when the instruction holds its first address line (usually
+the recipient's name) and its postcode, the last line, which Notify requires to be a UK postcode for
+an address in the UK; for any other address (abroad, whose last line is the country, or BFPO) when
+it holds every address line. Because the origin is a field, a rule decides what to do with it, On
+or Calibrating like any other rule, for example ``Block notify_send_email when recipient_origin is
+not "instruction"`` in ``signafaide.checks.json`` (``templates/govuk-notify`` has it: it blocks
+``not_in_instruction`` and ``unknown`` alike).
 
 **The notification id.** The outcome holds ``notification_id``, the id Notify gave the message,
 beside Notify's whole answer, so an auditor can match what signafAIde recorded against Notify's
@@ -124,6 +127,27 @@ def _phones_in(text: str) -> list:
 
 
 _ADDRESS_LINES = tuple(f"address_line_{i}" for i in range(1, 8))
+# A UK postcode, spaces removed and in capitals (the outward code, then the inward code).
+_UK_POSTCODE = re.compile(r"(GIR0AA|[A-Z]{1,2}[0-9][A-Z0-9]?[0-9][A-Z]{2})")
+
+
+def _address_line_in(line: str, instruction: str) -> bool:
+    """Whether *instruction* holds *line*, spaces and letter case ignored, not as part of a longer
+    word or number."""
+    chars = [c for c in line if not c.isspace()]
+    pattern = r"(?<![0-9A-Za-z])" + r"\s*".join(re.escape(c) for c in chars) + r"(?![0-9A-Za-z])"
+    return re.search(pattern, instruction, re.IGNORECASE) is not None
+
+
+def _letter_lines_needed(personalisation: dict) -> list:
+    """The address lines a letter's instruction must hold: the first line and the postcode for an
+    address in the UK (its last line a UK postcode), every line for any other (abroad, BFPO)."""
+    lines = [x.strip() for x in (personalisation.get(k) for k in _ADDRESS_LINES) if isinstance(x, str) and x.strip()]
+    if not lines:
+        return []
+    if _UK_POSTCODE.fullmatch("".join(lines[-1].split()).upper()):
+        return list(dict.fromkeys([lines[0], lines[-1]]))
+    return lines
 
 
 def _digits(phone: str) -> str:
@@ -152,13 +176,11 @@ def recipient_origin(kind: str, recipient: Any, instruction: Optional[str]) -> s
         found = {_digits(p) for p in _phones_in(instruction)}
         return "instruction" if want in found else "not_in_instruction"
     if kind == "letter" and isinstance(recipient, dict):
-        lines = [recipient.get(k) for k in _ADDRESS_LINES]
-        last = next((x.strip() for x in reversed(lines) if isinstance(x, str) and x.strip()), "")
-        chars = [c for c in last if not c.isspace()]
-        if not chars:
+        needed = _letter_lines_needed(recipient)
+        if not needed:
             return "unknown"
-        pattern = r"(?<![0-9A-Za-z])" + r"\s*".join(re.escape(c) for c in chars) + r"(?![0-9A-Za-z])"
-        return "instruction" if re.search(pattern, instruction, re.IGNORECASE) else "not_in_instruction"
+        found = all(_address_line_in(line, instruction) for line in needed)
+        return "instruction" if found else "not_in_instruction"
     return "unknown"
 
 
@@ -210,9 +232,14 @@ class _NotifyWrapper:
         object.__setattr__(self, "_instruction", instruction)
 
     def __getattr__(self, name: str) -> Any:
-        if name in TOOL_NAMES:
+        # Read through __dict__: a lookup before __init__ ran (copy, pickle) is an AttributeError,
+        # never a recursion; a send the client lacks is the client's AttributeError, never a KeyError.
+        state = self.__dict__
+        if "_client" not in state:
+            raise AttributeError(name)
+        if name in state["_specs"]:
             return self._sender(name)
-        return getattr(self._client, name)
+        return getattr(state["_client"], name)
 
     def __setattr__(self, name: str, value: Any) -> None:
         setattr(self._client, name, value)
@@ -227,7 +254,11 @@ class _NotifyWrapper:
 
         def send(*args: Any, **kwargs: Any) -> Any:
             if len(args) > len(params):
-                return inner(*args, **kwargs)  # let the client raise its own TypeError
+                # Fail closed: a call the wrapper cannot read is neither sent nor left unrecorded.
+                raise TypeError(
+                    f"{method}() takes at most {len(params)} positional arguments ({len(args)} given);"
+                    " signafAIde did not send it"
+                )
             named = dict(zip(params, args))
             named.update(kwargs)
             call_args, call_kwargs = args, kwargs

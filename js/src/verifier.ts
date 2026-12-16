@@ -2071,10 +2071,10 @@ class Verifier {
     for (const [k, rc] of batches) batchTimes.set(k.split("\n")[1], [rc.batch.seq, rc.batch.server_time]);
     const anchored = new Set<string>();
     const bySeq = new Map<number, { ah: string; a: any }>();
-    // The proofs of the anchors no verified RFC 3161 token fixes, and of those one does.
-    let proofs: Ots[] = [];
-    let fixed: Ots[] = [];
-    let onlyByToken = 0;
+    // The proofs of the anchors, apart from those a verified RFC 3161 token fixes while their
+    // proof is not confirmed (`fixed`).
+    const proofs: Ots[] = [];
+    const fixed: Ots[] = [];
     let latestToken: { timeMs: number; time: string; tsa: string } | null = null;
     const tsaNotes: string[] = [];
     anchors.forEach((entry, i) => {
@@ -2120,11 +2120,10 @@ class Verifier {
         a11.fail(item, (e as Error).message);
         return;
       }
-      if (!byToken) proofs.push(o);
-      else {
-        if (o[0] !== "confirmed") onlyByToken++;
-        fixed.push(o);
-      }
+      // Only an anchor its token fixes and its proof does not confirm is counted apart: a
+      // confirmed proof is reported with the others, token or not.
+      if (byToken && o[0] !== "confirmed") fixed.push(o);
+      else proofs.push(o);
     });
     let prev: { seq: number; ah: string } | null = null;
     for (const seq of [...bySeq.keys()].sort((x, y) => x - y)) {
@@ -2163,19 +2162,14 @@ class Verifier {
       a10.notes.push(`${plural(young, "batch", "batches")} not yet anchored`);
     }
     const tok = latestToken as { time: string; tsa: string } | null;
-    if (onlyByToken && proofs.every((p) => p[0] === "confirmed")) {
+    if (fixed.length && proofs.every((p) => p[0] === "confirmed")) {
       // Spec 1.4: every anchor fixed, at least one only by its RFC 3161 token.
       a11.value = `rfc3161@${tok?.time ?? ""}`;
       a11.notes.push(
-        `${onlyByToken} of ${proofs.length + fixed.length} anchors fixed by an RFC 3161 token (TSA ${tok?.tsa ?? ""})`,
+        `${fixed.length} of ${proofs.length + fixed.length} anchors fixed by an RFC 3161 token (TSA ${tok?.tsa ?? ""})`,
       );
       a11.notes.push(...tsaNotes);
       return;
-    }
-    if (!proofs.length && fixed.length) {
-      // Every anchor has a token and a confirmed proof: reported as before 1.4.
-      proofs = fixed;
-      fixed = [];
     }
     this.reportOts(proofs);
     a11.notes.push(...tsaNotes);

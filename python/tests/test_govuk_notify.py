@@ -112,7 +112,9 @@ def test_send_email_records_decision_origin_and_notification_id(local_recorder, 
 
 
 def test_every_send_and_the_tool_list(local_recorder, client, tmp_path):
-    n = wrap_notify(client, agent="benefits-bot", instruction=lambda: "Text 07700 900123, and write to SW1A 2AA.")
+    n = wrap_notify(
+        client, agent="benefits-bot", instruction=lambda: "Text 07700 900123, and write to A. Applicant at SW1A 2AA."
+    )
     n.send_sms_notification("+44 7700 900123", TEMPLATE_ID)
     n.send_letter_notification(
         TEMPLATE_ID,
@@ -157,10 +159,27 @@ def test_recipient_origin_matching():
     assert recipient_origin("sms", "02079460000", "call 020 7946 0000 please") == "instruction"
     assert recipient_origin("sms", "+442079460000", "call 020 7946 0000 please") == "instruction"
     assert recipient_origin("sms", "07700900999", "call 020 7946 0000 please") == "not_in_instruction"
-    assert recipient_origin("letter", {"address_line_1": "X", "address_line_3": "SW1A 2AA"}, i) == "instruction"
-    assert recipient_origin("letter", {"address_line_1": "X", "address_line_3": "SW1A 2AB"}, i) == "not_in_instruction"
+    # A UK letter: its first line and its postcode, both; the postcode alone is not enough.
+    uk = {"address_line_1": "Jo Bloggs", "address_line_2": "1 High Street", "address_line_3": "SW1A 2AA"}
+    assert recipient_origin("letter", uk, "Write to jo bloggs, sw1a2aa.") == "instruction"
+    assert recipient_origin("letter", uk, i) == "not_in_instruction"  # SW1A 2AA, but not Jo Bloggs
+    assert recipient_origin("letter", uk, "Write to Jo Bloggs at SW1A 2AB") == "not_in_instruction"
     # A postcode inside a longer run of letters and digits is not that postcode.
-    assert recipient_origin("letter", {"address_line_3": "W1 1AA"}, "ref XW11AAB") == "not_in_instruction"
+    w1 = {"address_line_1": "Jo Bloggs", "address_line_3": "W1 1AA"}
+    assert recipient_origin("letter", w1, "Jo Bloggs ref XW11AAB") == "not_in_instruction"
+    # Abroad: the last line is the country, which many people share; every line must be there.
+    fr = {
+        "address_line_1": "Jo Bloggs",
+        "address_line_2": "12 Rue Exemple",
+        "address_line_3": "75001 Paris",
+        "address_line_4": "France",
+    }
+    assert recipient_origin("letter", fr, "Send it to France") == "not_in_instruction"
+    assert recipient_origin("letter", fr, "Jo Bloggs in France") == "not_in_instruction"
+    assert recipient_origin("letter", fr, "Jo Bloggs, 12 Rue Exemple, 75001 Paris, France") == "instruction"
+    bfpo = {"address_line_1": "Jo Bloggs", "address_line_2": "Unit 1", "address_line_3": "BFPO 1234"}
+    assert recipient_origin("letter", bfpo, "Jo Bloggs BFPO 1234") == "not_in_instruction"
+    assert recipient_origin("letter", bfpo, "Jo Bloggs, Unit 1, BFPO 1234") == "instruction"
     assert recipient_origin("email", "a@example.org", None) == "unknown"
     assert recipient_origin("email", "a@example.org", "   ") == "unknown"
     assert recipient_origin("letter", {"address_line_1": ""}, i) == "unknown"
@@ -181,6 +200,46 @@ def test_template_checks_file_blocks_a_recipient_from_elsewhere(local_recorder, 
     assert d["envelope"]["checks"]["result"] == "block" and o["envelope"]["checks"]["ran"] is False
 
 
+def test_template_checks_file_blocks_a_send_with_no_instruction(local_recorder, client, project):
+    # The template says "only a recipient named in the user's instruction": a send whose origin
+    # is unknown (no instruction given) is blocked too, not let through.
+    (project / "signafaide.checks.json").write_text((TEMPLATES / "signafaide.checks.json").read_text())
+    n = wrap_notify(client, agent="benefits-bot")
+    for send in (
+        lambda: n.send_email_notification("applicant@example.org", TEMPLATE_ID),
+        lambda: n.send_sms_notification("07700900123", TEMPLATE_ID),
+        lambda: n.send_letter_notification(
+            TEMPLATE_ID,
+            {"address_line_1": "Jo Bloggs", "address_line_2": "1 High Street", "address_line_3": "SW1A 2AA"},
+        ),
+    ):
+        with pytest.raises(signafaide.SignafaideBlocked) as e:
+            send()
+        assert e.value.rule == "notify-recipient-origin"
+    assert client.adapter.sent == []
+
+
+def test_extra_positional_arguments_are_refused_before_anything_is_sent(local_recorder, client):
+    n = wrap_notify(client, agent="benefits-bot", instruction="Remind applicant@example.org.")
+    args = ("applicant@example.org", TEMPLATE_ID, None, None, None, None, None, "one too many")
+    with pytest.raises(TypeError, match="did not send it"):
+        n.send_email_notification(*args)
+    assert client.adapter.sent == []
+    assert not [c for c in local_recorder.state.chains() if c.rsplit("/", 1)[1] == "benefits-bot"]
+
+
+def test_a_send_the_client_lacks_is_an_attribute_error():
+    class EmailOnly:
+        def send_email_notification(self, email_address, template_id, **kw):
+            return {"id": "1"}
+
+    n = wrap_notify(EmailOnly())
+    assert not hasattr(n, "send_sms_notification")
+    with pytest.raises(AttributeError):
+        n.send_letter_notification  # noqa: B018
+    assert callable(n.send_email_notification)
+
+
 def test_template_rules_draft_is_a_valid_rule_set():
     draft = json.loads((TEMPLATES / "rules.json").read_text())
     doc = {
@@ -194,8 +253,11 @@ def test_template_rules_draft_is_a_valid_rule_set():
         **draft,
     }
     assert C.rule_set_errors(doc) is None
-    rule = draft["rules"][0]
-    assert rule["action"] == "hold" and set(rule["tools"]) == set(TOOL_NAMES.values())
+    bulk, precompiled = draft["rules"]
+    assert bulk["action"] == "hold" and set(bulk["tools"]) == set(TOOL_NAMES.values())
+    # A precompiled letter's recipient is inside its PDF: every one waits for a person.
+    assert precompiled["action"] == "hold" and precompiled["tools"] == ["notify_send_precompiled_letter"]
+    assert precompiled["when"] == [] and precompiled["state"] == "on"
 
 
 def test_wrap_notify_refuses_other_objects():

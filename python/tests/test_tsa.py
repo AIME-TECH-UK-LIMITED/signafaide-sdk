@@ -89,3 +89,76 @@ def test_cli_tsa_roots(project, capsys):
     assert main(args) == 0
     assert "RFC 3161 token of anchor 1 not checked: no TSA trust anchor given (--tsa-roots)" in capsys.readouterr().out
     assert main([*args, "--tsa-roots", "keys.json"]) == 2
+
+
+def _time(tag, body):
+    return tsa._asn1_time(tsa.Tlv(tag, body, b""))
+
+
+def test_a_time_is_ascii_digits_and_year_0_is_a_year():
+    # calendar.timegm refused year 0 with a ValueError that escaped verify_token; the Rust core
+    # and the TypeScript verifier read it as year 0 (proleptic Gregorian), and so does this.
+    assert _time(0x18, b"00000101000000Z") == -62_167_219_200_000
+    assert _time(0x18, b"00991231235959.9Z") == -59_011_459_200_100
+    assert tsa._time_text(-62_167_219_200_000) == "0000-01-01T00:00:00.000Z"
+    assert tsa._time_text(1_794_567_600_000) == "2026-11-13T11:00:00.000Z"
+    for tag, body in [
+        (0x18, b"12\xe2\x82\xac0101000000Z"),
+        (0x18, b"+2020101000000Z"),
+        (0x17, b"+61213000000Z"),
+        (0x17, b" 61213000000Z"),
+    ]:
+        with pytest.raises(tsa.TsaError):
+            _time(tag, body)
+    # A token whose genTime is in year 0 fails (its message digest no longer matches), never raises.
+    der = bytearray((TSA / "rsa.tsr").read_bytes())
+    i = der.index(b"\x18\x0f") + 2
+    der[i : i + 4] = b"0000"
+    got = tsa.verify_token(base64.b64encode(bytes(der)).decode(), ANCHOR, CREATED, roots("root-rsa.pem"))
+    assert got[0] == "failed", got
+
+
+def test_rsa_key_limits():
+    assert [tsa._rsa_bits(n) for n in (b"", b"\x00", b"\x00\x00", b"\x01\x00")] == [0, 0, 0, 9]
+    cases = {
+        b"": False,
+        b"\x00": False,
+        b"\x01": False,
+        b"\x02": False,
+        b"\x03": True,
+        b"\x04": False,
+        b"\x01\x00\x01": True,
+        b"\x00\x01\x00\x01": True,
+        b"\x01\xff\xff\xff\xff": True,  # 2^33 - 1
+        b"\x02\x00\x00\x00\x01": False,  # 2^33 + 1
+        b"\x01" + b"\x00" * 7 + b"\x01": False,
+    }
+    for e, ok in cases.items():
+        assert tsa._rsa_exponent_ok(e) is ok, e
+    for n in (b"", b"\x00"):
+        with pytest.raises(tsa.Unsupported, match="an RSA key of 0 bits"):
+            tsa._verify_sig(("rsa", n, b"\x01\x00\x01"), "rsa", "sha256", b"\x00" * 32, b"\x00" * 256)
+    # A key with public exponent 2^33 + 1: its signature does not verify, as in the Rust core.
+    got = tsa.verify_token(token("edge-bigexp.tsr"), ANCHOR, CREATED, roots("edge-root.pem"))
+    assert got == ("failed", "the TSA's signature does not verify")
+
+
+def test_base64_with_bits_past_its_end_is_not_a_token():
+    good = token("ec.tsr")
+    assert good.endswith("==")
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    i = len(good.rstrip("=")) - 1
+    bad = good[:i] + alphabet[alphabet.index(good[i]) | 1] + good[i + 1 :]
+    assert base64.b64decode(bad) == base64.b64decode(good)  # the same bytes to a lenient decoder
+    assert tsa.verify_token(bad, ANCHOR, CREATED, roots("root-ec.pem")) == ("failed", "tsa is not standard base64")
+    assert tsa.verify_token(good, ANCHOR, CREATED, roots("root-ec.pem"))[0] == "verified"
+
+
+def test_issuers_need_key_cert_sign_and_no_unknown_critical_extension():
+    edge = roots("edge-root.pem")
+    assert tsa.verify_token(token("edge-ok.tsr"), ANCHOR, CREATED, edge)[0] == "verified"
+    got = tsa.verify_token(token("edge-critical.tsr"), ANCHOR, CREATED, edge)
+    assert got[0] == "not_checked" and "1.3.6.1.4.1.99999.2" in got[1], got
+    got = tsa.verify_token(token("edge-nokcs.tsr"), ANCHOR, CREATED, roots("edge-nokcs-root.pem"))
+    assert got == ("not_checked", "the TSA's certificate does not chain to a TSA trust anchor given")
+    assert tsa.verify_token(token("edge-p521.tsr"), ANCHOR, CREATED, edge)[0] == "not_checked"

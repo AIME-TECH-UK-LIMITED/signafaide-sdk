@@ -12,11 +12,11 @@
     "rules": [
       {
         "id": "notify-recipient-origin",
-        "about": "Send only to a recipient named in the user's instruction, never to one the agent read elsewhere.",
+        "about": "Send an email, text message or letter only to a recipient named in the user's instruction: one the agent read elsewhere, or a send with no instruction to check it against, is blocked.",
         "action": "block",
         "tools": ["notify_send_email", "notify_send_sms", "notify_send_letter"],
         "agents": null,
-        "when": [{"field": "/recipient_origin", "op": "eq", "value": "not_in_instruction"}]
+        "when": [{"field": "/recipient_origin", "op": "ne", "value": "instruction"}]
       }
     ]
   }

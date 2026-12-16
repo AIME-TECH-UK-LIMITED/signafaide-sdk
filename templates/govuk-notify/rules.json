@@ -14,6 +14,15 @@
       "when": [],
       "limit": {"calls": 50, "seconds": 3600, "per": "agent_tool"},
       "state": "calibrating"
+    },
+    {
+      "id": "notify-precompiled-letter-hold",
+      "about": "A precompiled letter carries its address inside the PDF, so its recipient cannot be checked against the user's instruction: each one waits for a person.",
+      "action": "hold",
+      "tools": ["notify_send_precompiled_letter"],
+      "agents": null,
+      "when": [],
+      "state": "on"
     }
   ]
 }

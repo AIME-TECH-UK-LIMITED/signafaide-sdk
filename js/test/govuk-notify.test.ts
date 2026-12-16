@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { NOTIFY_TOOL_NAMES, SignafaideBlocked, recipientOrigin, wrapNotify } from "../src/index.js";
 import { toolNote } from "../src/coverage.js";
 import { records, useProject } from "./helpers.js";
+import { getRecorder } from "../src/runtime.js";
 
 const require = createRequire(import.meta.url);
 const { NotifyClient } = require("notifications-node-client");
@@ -94,7 +95,7 @@ describe("wrapNotify", () => {
     const { c, sent } = client();
     const notify = wrapNotify(c, {
       agent: "benefits-bot",
-      instruction: () => "Text 07700 900123, and write to SW1A 2AA.",
+      instruction: () => "Text 07700 900123, and write to A. Applicant at SW1A 2AA.",
     });
     await notify.sendSms(TEMPLATE_ID, "+44 7700 900123");
     await notify.sendLetter(TEMPLATE_ID, {
@@ -141,11 +142,27 @@ describe("wrapNotify", () => {
     expect(recipientOrigin("sms", "02079460000", "call 020 7946 0000 please")).toBe("instruction");
     expect(recipientOrigin("sms", "+442079460000", "call 020 7946 0000 please")).toBe("instruction");
     expect(recipientOrigin("sms", "07700900999", "call 020 7946 0000 please")).toBe("not_in_instruction");
-    expect(recipientOrigin("letter", { address_line_1: "X", address_line_3: "SW1A 2AA" }, i)).toBe("instruction");
-    expect(recipientOrigin("letter", { address_line_1: "X", address_line_3: "SW1A 2AB" }, i)).toBe(
-      "not_in_instruction",
-    );
-    expect(recipientOrigin("letter", { address_line_3: "W1 1AA" }, "ref XW11AAB")).toBe("not_in_instruction");
+    // A UK letter: its first line and its postcode, both; the postcode alone is not enough.
+    const uk = { address_line_1: "Jo Bloggs", address_line_2: "1 High Street", address_line_3: "SW1A 2AA" };
+    expect(recipientOrigin("letter", uk, "Write to jo bloggs, sw1a2aa.")).toBe("instruction");
+    expect(recipientOrigin("letter", uk, i)).toBe("not_in_instruction");
+    expect(recipientOrigin("letter", uk, "Write to Jo Bloggs at SW1A 2AB")).toBe("not_in_instruction");
+    // A postcode inside a longer run of letters and digits is not that postcode.
+    const w1 = { address_line_1: "Jo Bloggs", address_line_3: "W1 1AA" };
+    expect(recipientOrigin("letter", w1, "Jo Bloggs ref XW11AAB")).toBe("not_in_instruction");
+    // Abroad: the last line is the country, which many people share; every line must be there.
+    const fr = {
+      address_line_1: "Jo Bloggs",
+      address_line_2: "12 Rue Exemple",
+      address_line_3: "75001 Paris",
+      address_line_4: "France",
+    };
+    expect(recipientOrigin("letter", fr, "Send it to France")).toBe("not_in_instruction");
+    expect(recipientOrigin("letter", fr, "Jo Bloggs in France")).toBe("not_in_instruction");
+    expect(recipientOrigin("letter", fr, "Jo Bloggs, 12 Rue Exemple, 75001 Paris, France")).toBe("instruction");
+    const bfpo = { address_line_1: "Jo Bloggs", address_line_2: "Unit 1", address_line_3: "BFPO 1234" };
+    expect(recipientOrigin("letter", bfpo, "Jo Bloggs BFPO 1234")).toBe("not_in_instruction");
+    expect(recipientOrigin("letter", bfpo, "Jo Bloggs, Unit 1, BFPO 1234")).toBe("instruction");
     expect(recipientOrigin("email", "a@example.org", null)).toBe("unknown");
     expect(recipientOrigin("email", "a@example.org", "   ")).toBe("unknown");
     expect(recipientOrigin("letter", { address_line_1: "" }, i)).toBe("unknown");
@@ -160,6 +177,38 @@ describe("wrapNotify", () => {
     expect(err).toBeInstanceOf(SignafaideBlocked);
     expect((err as SignafaideBlocked).rule).toBe("notify-recipient-origin");
     expect(sent.length).toBe(1);
+  });
+
+  it("the template checks file blocks a send with no instruction too", async () => {
+    fs.copyFileSync(path.join(TEMPLATES, "signafaide.checks.json"), path.join(ctx.root, "signafaide.checks.json"));
+    const { c, sent } = client();
+    const notify = wrapNotify(c, { agent: "benefits-bot" });
+    const letter = {
+      personalisation: { address_line_1: "Jo Bloggs", address_line_2: "1 High Street", address_line_3: "SW1A 2AA" },
+    };
+    for (const send of [
+      () => notify.sendEmail(TEMPLATE_ID, "applicant@example.org"),
+      () => notify.sendSms(TEMPLATE_ID, "07700900123"),
+      () => notify.sendLetter(TEMPLATE_ID, letter),
+    ]) {
+      const err = await send().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(SignafaideBlocked);
+      expect((err as SignafaideBlocked).rule).toBe("notify-recipient-origin");
+    }
+    expect(sent.length).toBe(0);
+  });
+
+  it("refuses a send with more arguments than the client takes, before anything is sent or recorded", async () => {
+    const { c, sent } = client();
+    const notify = wrapNotify(c, { agent: "benefits-bot", instruction: "Remind applicant@example.org." });
+    const extra = notify.sendEmail as unknown as (...a: unknown[]) => Promise<unknown>;
+    await expect(extra(TEMPLATE_ID, "applicant@example.org", {}, "one too many")).rejects.toThrow(/did not send it/);
+    expect(sent.length).toBe(0);
+    expect(
+      getRecorder()
+        .state.chains()
+        .filter((ch) => ch.split("/")[2] === "benefits-bot"),
+    ).toEqual([]);
   });
 
   it("reads a long instruction in linear time (no backtracking)", () => {

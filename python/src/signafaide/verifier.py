@@ -12,7 +12,6 @@ The drand BLS12-381 signature (check 9) is checked with ``py_ecc``, from the ``b
 
 from __future__ import annotations
 
-import base64
 import binascii
 import json
 import re
@@ -42,6 +41,7 @@ from .coverage import coverage as tool_coverage, coverage_lines, telemetry as to
 from .bitcoin import check_header
 from .crypto import (
     HEX64,
+    b64_standard_decode,
     b64url_decode,
     check_content,
     hash_json,
@@ -606,7 +606,7 @@ def bitcoin_heights(pack: Any) -> List[int]:  # noqa: D401
     out = set()
     for a in pack.get("anchors") if isinstance(pack, dict) and isinstance(pack.get("anchors"), list) else []:
         try:
-            out.update(h for h, _ in ots.bitcoin_attestations(base64.b64decode(a["anchor"]["ots"], validate=True)))
+            out.update(h for h, _ in ots.bitcoin_attestations(b64_standard_decode(a["anchor"]["ots"])))
         except (KeyError, TypeError, ValueError, binascii.Error):
             continue
     return sorted(out)
@@ -2028,10 +2028,10 @@ class _Verifier:
         batch_times = {h: (seq, rc["batch"]["server_time"]) for (seq, h), rc in batches.items()}
         anchored = set()
         by_seq: Dict[int, Tuple[str, dict]] = {}
-        # The proofs of the anchors no verified RFC 3161 token fixes, and of those one does.
+        # The proofs of the anchors, apart from those a verified RFC 3161 token fixes while their
+        # proof is not confirmed (`fixed`).
         proofs: List[tuple] = []
         fixed: List[tuple] = []
-        only_by_token = 0
         latest_token: Optional[tuple] = None
         tsa_notes: List[str] = []
         for i, entry in enumerate(anchors):
@@ -2081,12 +2081,12 @@ class _Verifier:
             except ValueError as e:
                 a11.fail(item, str(e))
                 continue
-            if not by_token:
+            # Only an anchor its token fixes and its proof does not confirm is counted apart: a
+            # confirmed proof is reported with the others, token or not.
+            if by_token and o[0] != "confirmed":
+                fixed.append(o)
+            else:
                 proofs.append(o)
-                continue
-            if o[0] != "confirmed":
-                only_by_token += 1
-            fixed.append(o)
         prev = None
         for seq in sorted(by_seq):
             ah, a = by_seq[seq]
@@ -2125,16 +2125,14 @@ class _Verifier:
         elif young:
             a10.pending = True
             a10.notes.append(f"{plural(young, 'batch', 'batches')} not yet anchored")
-        if only_by_token and all(p[0] == "confirmed" for p in proofs):
+        if fixed and all(p[0] == "confirmed" for p in proofs):
             # Spec 1.4: every anchor fixed, at least one only by its RFC 3161 token.
             a11.value = f"rfc3161@{latest_token[1] if latest_token else ''}"
             a11.notes.append(
-                f"{only_by_token} of {len(proofs) + len(fixed)} anchors fixed by an RFC 3161 token (TSA {latest_token[2] if latest_token else ''})"
+                f"{len(fixed)} of {len(proofs) + len(fixed)} anchors fixed by an RFC 3161 token (TSA {latest_token[2] if latest_token else ''})"
             )
             a11.notes.extend(tsa_notes)
             return
-        if not proofs and fixed:
-            proofs = fixed  # every anchor has a token and a confirmed proof: reported as before 1.4
         self.report_ots(proofs)
         a11.notes.extend(tsa_notes)
 
@@ -2337,7 +2335,7 @@ def _anchor_errors(entry: Any) -> str:
 def _ots_check(a: dict, anchor_hash: str, bitcoin: Optional[Dict[int, Tuple[bool, Any]]]) -> tuple:
     """("pending",), ("confirmed", h) or ("unchecked", h, why); ValueError on a bad proof."""
     try:
-        data = base64.b64decode(a["ots"], validate=True)
+        data = b64_standard_decode(a["ots"])
     except (binascii.Error, ValueError, TypeError):
         raise ValueError("ots is not standard base64") from None
     digest, height = ots.status(data)

@@ -172,6 +172,8 @@ mod oid {
     pub const TIME_STAMPING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08];
     pub const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
     pub const SUBJECT_KEY_ID: &[u8] = &[0x55, 0x1d, 0x0e];
+    pub const KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
+    pub const AUTHORITY_KEY_ID: &[u8] = &[0x55, 0x1d, 0x23];
     pub const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
 }
 
@@ -260,43 +262,55 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// A UTCTime (`YYMMDDHHMMSSZ`) or GeneralizedTime (`YYYYMMDDHHMMSS[.fraction]Z`) as ms since
-/// 1970, the fraction cut to milliseconds.
+/// 1970, the fraction cut to milliseconds. Every character before `Z` or the fraction is an ASCII
+/// digit (no sign, no space, no other script), read byte by byte, as every verifier reads it.
 fn asn1_time(t: Tlv<'_>) -> R<i64> {
-    let s = std::str::from_utf8(t.body).map_err(|_| "a time that is not text".to_string())?;
-    let (y, rest) = match t.tag {
-        0x17 if s.len() == 13 => {
-            let yy: i64 = s[..2].parse().map_err(|_| "a malformed UTCTime".to_string())?;
-            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &s[2..])
-        }
-        0x18 if s.len() >= 15 => (
-            s[..4].parse().map_err(|_| "a malformed GeneralizedTime".to_string())?,
-            &s[4..],
-        ),
-        _ => return Err("a malformed time".into()),
+    let b = t.body;
+    let malformed = || "a malformed time".to_string();
+    let ylen = match t.tag {
+        0x17 if b.len() == 13 => 2,
+        0x18 if b.len() >= 15 => 4,
+        _ => return Err(malformed()),
     };
-    let digits = |r: &str| r.len() >= 10 && r.as_bytes()[..10].iter().all(u8::is_ascii_digit);
-    if !digits(rest) || !rest.ends_with('Z') {
-        return Err("a malformed time".into());
+    if !b[..ylen + 10].iter().all(u8::is_ascii_digit) || b.last() != Some(&b'Z') {
+        return Err(malformed());
     }
-    let n = |a: usize| rest[a..a + 2].parse::<i64>().unwrap_or(-1);
-    let (mo, d, h, mi, se) = (n(0), n(2), n(4), n(6), n(8));
+    let num = |from: usize, len: usize| {
+        b[from..from + len]
+            .iter()
+            .fold(0i64, |v, d| v * 10 + i64::from(d - b'0'))
+    };
+    let y = match ylen {
+        2 if num(0, 2) >= 50 => 1900 + num(0, 2),
+        2 => 2000 + num(0, 2),
+        _ => num(0, 4),
+    };
+    let (mo, d, h, mi, se) = (
+        num(ylen, 2),
+        num(ylen + 2, 2),
+        num(ylen + 4, 2),
+        num(ylen + 6, 2),
+        num(ylen + 8, 2),
+    );
     let mut ms = 0i64;
-    let tail = &rest[10..rest.len() - 1];
+    let tail = &b[ylen + 10..b.len() - 1];
     if !tail.is_empty() {
-        if t.tag != 0x18 || !tail.starts_with('.') || tail.len() < 2 || !tail[1..].bytes().all(|b| b.is_ascii_digit()) {
-            return Err("a malformed time".into());
+        if t.tag != 0x18 || tail[0] != b'.' || tail.len() < 2 || !tail[1..].iter().all(u8::is_ascii_digit) {
+            return Err(malformed());
         }
-        let f = format!("{:0<3}", &tail[1..tail.len().min(4)]);
-        ms = f.parse().unwrap_or(0);
+        let f = &tail[1..tail.len().min(4)];
+        ms = f.iter().fold(0i64, |v, d| v * 10 + i64::from(d - b'0')) * [100, 10, 1][f.len() - 1];
     }
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 59 {
-        return Err("a malformed time".into());
+        return Err(malformed());
     }
     Ok(((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60_000 + se * 1000 + ms)
 }
 
 // --- certificates --------------------------------------------------------------------------
 
+// Read only by the signature arithmetic, which needs feature `tsa`.
+#[cfg_attr(not(feature = "tsa"), allow(dead_code))]
 enum PubKey<'a> {
     Rsa { n: &'a [u8], e: &'a [u8] },
     P256(&'a [u8]),
@@ -320,6 +334,60 @@ struct Cert<'a> {
     /// The extended key usage: whether it is critical, and its purposes.
     eku: Option<(bool, Vec<&'a [u8]>)>,
     ski: Option<&'a [u8]>,
+    /// Whether keyUsage holds keyCertSign; `None` when the extension is absent.
+    key_cert_sign: Option<bool>,
+    /// The first critical extension that is not one of `KNOWN_EXTENSIONS`.
+    unknown_critical: Option<&'a [u8]>,
+}
+
+/// The certificate extensions a verifier knows (§4.1): a certificate with any other one marked
+/// critical is not used (RFC 5280 §4.2).
+const KNOWN_EXTENSIONS: [&[u8]; 5] = [
+    oid::BASIC_CONSTRAINTS,
+    oid::KEY_USAGE,
+    oid::EXT_KEY_USAGE,
+    oid::SUBJECT_KEY_ID,
+    oid::AUTHORITY_KEY_ID,
+];
+
+/// Why a certificate cannot be used by this verifier, or None.
+fn unknown_critical(c: &Cert<'_>) -> Option<String> {
+    c.unknown_critical.map(|o| {
+        format!(
+            "unsupported: a certificate with a critical extension this verifier does not know ({})",
+            oid_text(o)
+        )
+    })
+}
+
+/// An OBJECT IDENTIFIER's body in dotted form, for people.
+fn oid_text(o: &[u8]) -> String {
+    let mut arcs: Vec<u128> = Vec::new();
+    let mut cur: u128 = 0;
+    for &b in o {
+        cur = (cur << 7) | u128::from(b & 0x7f);
+        if b & 0x80 == 0 {
+            arcs.push(cur);
+            cur = 0;
+        }
+        if cur > u128::from(u64::MAX) {
+            return hex::encode(o);
+        }
+    }
+    let Some(&first) = arcs.first() else {
+        return hex::encode(o);
+    };
+    let (a, b) = if first < 80 {
+        (first / 40, first % 40)
+    } else {
+        (2, first - 80)
+    };
+    std::iter::once(a)
+        .chain(std::iter::once(b))
+        .chain(arcs[1..].iter().copied())
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn bit_string(t: Tlv<'_>) -> R<&[u8]> {
@@ -387,7 +455,7 @@ fn cert(raw: &[u8]) -> R<Cert<'_>> {
     let key = public_key(t.take(SEQ, "a certificate key")?)?;
     t.optional(0x81)?;
     t.optional(0x82)?;
-    let (mut ca, mut eku, mut ski) = (false, None, None);
+    let (mut ca, mut eku, mut ski, mut key_cert_sign, mut unknown) = (false, None, None, None, None);
     if let Some(ext) = t.optional(0xa3)? {
         let mut seen: Vec<&[u8]> = Vec::new();
         for e in Items::of(Items::of(ext).take(SEQ, "certificate extensions")?).all()? {
@@ -403,7 +471,19 @@ fn cert(raw: &[u8]) -> R<Cert<'_>> {
                 return Err("the token is malformed: a certificate extension twice".into());
             }
             seen.push(o);
-            if o == oid::BASIC_CONSTRAINTS {
+            if critical && unknown.is_none() && !KNOWN_EXTENSIONS.contains(&o) {
+                unknown = Some(o);
+            }
+            if o == oid::KEY_USAGE {
+                // A BIT STRING: its unused-bits count, then the bits; keyCertSign is bit 5.
+                let k = whole(v)?;
+                match k.body.split_first() {
+                    Some((&unused, rest)) if k.tag == BITS && unused <= 7 => {
+                        key_cert_sign = Some(rest.first().is_some_and(|b| b & 0x04 != 0));
+                    }
+                    _ => return Err("the token is malformed: a key usage".into()),
+                }
+            } else if o == oid::BASIC_CONSTRAINTS {
                 let mut b = Items::of(whole(v)?);
                 ca = b.optional(BOOL)?.is_some_and(|x| x.body == [0xff]);
             } else if o == oid::EXT_KEY_USAGE {
@@ -435,6 +515,8 @@ fn cert(raw: &[u8]) -> R<Cert<'_>> {
         ca,
         eku,
         ski,
+        key_cert_sign,
+        unknown_critical: unknown,
     })
 }
 
@@ -475,9 +557,12 @@ fn verify_sig(key: &PubKey<'_>, scheme: Scheme, alg: HashAlg, hashed: &[u8], sig
                     HashAlg::Sha512 => &hex_lit::SHA512_PREFIX,
                     HashAlg::Sha1 => return Err("unsupported algorithm: RSA with SHA-1".into()),
                 };
-                let bits = n.len() * 8 - n.first().map_or(8, |b| b.leading_zeros() as usize);
+                let bits = rsa_bits(n);
                 if !(2048..=8192).contains(&bits) {
                     return Err(format!("unsupported algorithm: an RSA key of {bits} bits"));
+                }
+                if !rsa_exponent_ok(e) {
+                    return Ok(false);
                 }
                 let Ok(k) = PublicKey::new_with_size_limits(
                     BoxedUint::from_be_slice_vartime(n),
@@ -515,6 +600,35 @@ fn verify_sig(key: &PubKey<'_>, scheme: Scheme, alg: HashAlg, hashed: &[u8], sig
         let _ = (key, scheme, alg, hashed, sig);
         Err("built without RFC 3161 support".into())
     }
+}
+
+#[cfg_attr(not(feature = "tsa"), allow(dead_code))]
+/// The size of an RSA modulus (unsigned, big-endian) in bits: 0 for an empty or zero one.
+fn rsa_bits(n: &[u8]) -> usize {
+    match n.iter().position(|b| *b != 0) {
+        Some(i) => (n.len() - i) * 8 - n[i].leading_zeros() as usize,
+        None => 0,
+    }
+}
+
+/// The largest RSA public exponent a verifier takes (§4.1), RustCrypto's bound: 2^33 - 1.
+#[cfg_attr(not(feature = "tsa"), allow(dead_code))]
+const MAX_RSA_EXPONENT: u64 = (1 << 33) - 1;
+
+/// Whether an RSA public exponent (unsigned, big-endian) is one a verifier takes (§4.1): odd,
+/// from 3 to 2^33 - 1. A key with any other is not used: a signature checked with it does not
+/// verify. Judged before any arithmetic, so a huge exponent costs nothing.
+#[cfg_attr(not(feature = "tsa"), allow(dead_code))]
+fn rsa_exponent_ok(e: &[u8]) -> bool {
+    let e = match e.iter().position(|b| *b != 0) {
+        Some(i) => &e[i..],
+        None => return false,
+    };
+    if e.len() > 8 {
+        return false;
+    }
+    let v = e.iter().fold(0u64, |a, &b| (a << 8) | u64::from(b));
+    (3..=MAX_RSA_EXPONENT).contains(&v) && v % 2 == 1
 }
 
 #[cfg(feature = "tsa")]
@@ -761,13 +875,25 @@ pub fn verify_token(b64: &str, anchor_hash: &[u8; 32], created_ms: i64, roots: O
     if der.len() > MAX_TOKEN_BYTES {
         return TsaResult::Failed(format!("the token is longer than {MAX_TOKEN_BYTES} bytes"));
     }
-    match check(&der, anchor_hash, created_ms, roots) {
+    match check(&der, anchor_hash, created_ms, roots, false) {
         Ok(r) => r,
         Err(e) => TsaResult::Failed(e),
     }
 }
 
-fn check(der: &[u8], anchor_hash: &[u8; 32], created_ms: i64, roots: Option<&[Vec<u8>]>) -> R<TsaResult> {
+/// Step 7's answer (§4.1): everything but the chain was checked.
+const NO_ROOTS: &str = "no TSA trust anchor given (--tsa-roots)";
+
+/// §4.1 steps 1 to 8. `witness`: the witness accepting a token (`accept_response`), which with no
+/// trust anchors also refuses a signer certificate step 8 would not use, so it never keeps a token
+/// no verifier can verify.
+fn check(
+    der: &[u8],
+    anchor_hash: &[u8; 32],
+    created_ms: i64,
+    roots: Option<&[Vec<u8>]>,
+    witness: bool,
+) -> R<TsaResult> {
     // 1. the form
     let tok = parse_token(der)?;
     let token_certs: Vec<Cert<'_>> = tok.certs.iter().map(|c| cert(c)).collect::<R<_>>()?;
@@ -828,7 +954,10 @@ fn check(der: &[u8], anchor_hash: &[u8; 32], created_ms: i64, roots: Option<&[Ve
     }
     // 7. trust anchors given
     if roots.is_none() {
-        return Ok(TsaResult::NotChecked("no TSA trust anchor given (--tsa-roots)".into()));
+        if let Some(why) = unknown_critical(signer).filter(|_| witness) {
+            return Ok(TsaResult::NotChecked(why));
+        }
+        return Ok(TsaResult::NotChecked(NO_ROOTS.into()));
     }
     // 8. the chain to a trust anchor
     let roots = roots.unwrap_or(&[]);
@@ -837,6 +966,9 @@ fn check(der: &[u8], anchor_hash: &[u8; 32], created_ms: i64, roots: Option<&[Ve
         return Ok(TsaResult::NotChecked(
             "the TSA's certificate was not valid at genTime".into(),
         ));
+    }
+    if let Some(why) = unknown_critical(signer) {
+        return Ok(TsaResult::NotChecked(why));
     }
     let mut chain: Vec<&Cert<'_>> = vec![signer];
     let mut unsupported = None;
@@ -850,7 +982,18 @@ fn check(der: &[u8], anchor_hash: &[u8; 32], created_ms: i64, roots: Option<&[Ve
             });
         }
         for cand in all.iter().copied() {
-            if cand.subject != cur.issuer || !cand.ca || !valid(cand) || chain.iter().any(|c| c.raw == cand.raw) {
+            // An issuer is a CA (basicConstraints cA) whose keyUsage, when present, holds
+            // keyCertSign (RFC 5280 §6.1.4 (k), (n)).
+            if cand.subject != cur.issuer
+                || !cand.ca
+                || cand.key_cert_sign == Some(false)
+                || !valid(cand)
+                || chain.iter().any(|c| c.raw == cand.raw)
+            {
+                continue;
+            }
+            if let Some(why) = unknown_critical(cand) {
+                unsupported = Some(why);
                 continue;
             }
             match issued_by(cur, cand) {
@@ -957,9 +1100,18 @@ pub struct Accepted {
 /// Read a TSA's `TimeStampResp` to the `request` for an anchor, as the witness accepts it (§4.1):
 /// `status` granted (0) or grantedWithMods (1), a token of at most `MAX_TOKEN_BYTES` over this
 /// `anchor_hash` with SHA-256 and the `nonce` sent, its `genTime` within `MAX_CLOCK_SKEW` of
-/// `now_ms`, and nothing a verifier would fail (§4.1 steps 1 to 6, against `created_ms`). Err says
-/// why it was not accepted.
-pub fn accept_response(resp: &[u8], anchor_hash: &[u8; 32], created_ms: i64, nonce: u64, now_ms: i64) -> R<Accepted> {
+/// `now_ms`, nothing a verifier would fail (§4.1 steps 1 to 6, against `created_ms`), and nothing
+/// a verifier could not check: algorithms and keys of §4.1 only, and a signer certificate with no
+/// critical extension a verifier does not know. With `roots` (the witness's `TSA_ROOTS`), the
+/// token must also verify against them (step 8). Err says why it was not accepted.
+pub fn accept_response(
+    resp: &[u8],
+    anchor_hash: &[u8; 32],
+    created_ms: i64,
+    nonce: u64,
+    now_ms: i64,
+    roots: Option<&[Vec<u8>]>,
+) -> R<Accepted> {
     let top = whole(resp).map_err(|e| e.replace("the token", "the TSA's answer"))?;
     let malformed = |what: &str| format!("the TSA's answer is not a TimeStampResp: {what}");
     if top.tag != SEQ {
@@ -1012,8 +1164,11 @@ pub fn accept_response(resp: &[u8], anchor_hash: &[u8; 32], created_ms: i64, non
             crate::time::format(now_ms)
         ));
     }
-    match check(der, anchor_hash, created_ms, None)? {
+    match check(der, anchor_hash, created_ms, roots, true)? {
         TsaResult::Failed(e) => Err(e),
+        TsaResult::NotChecked(why) if roots.is_some() || why != NO_ROOTS => {
+            Err(format!("a verifier could not verify this token: {why}"))
+        }
         _ => Ok(Accepted {
             token: der.to_vec(),
             gen_time_ms: tok.gen_time,
@@ -1170,20 +1325,20 @@ mod tests {
         let gen = parse_token(tok).unwrap().gen_time;
         let n = nonce();
         // The fixture tokens carry no nonce (-no_nonce): refused, whatever else holds.
-        let e = accept_response(&response(0, tok), &anchor(), created(), n, gen).unwrap_err();
+        let e = accept_response(&response(0, tok), &anchor(), created(), n, gen, None).unwrap_err();
         assert!(e.contains("nonce"), "{e}");
-        let e = accept_response(&response(2, &[]), &anchor(), created(), n, gen).unwrap_err();
+        let e = accept_response(&response(2, &[]), &anchor(), created(), n, gen, None).unwrap_err();
         assert!(e.contains("refused") && e.contains("status 2"), "{e}");
         let mut refused = tlv(INT, &[2]);
         refused.extend(tlv(SEQ, &tlv(0x0c, b"bad message digest")));
-        let e = accept_response(&tlv(SEQ, &tlv(SEQ, &refused)), &anchor(), created(), n, gen).unwrap_err();
+        let e = accept_response(&tlv(SEQ, &tlv(SEQ, &refused)), &anchor(), created(), n, gen, None).unwrap_err();
         assert!(e.contains("bad message digest"), "{e}");
-        let e = accept_response(&response(0, &[]), &anchor(), created(), n, gen).unwrap_err();
+        let e = accept_response(&response(0, &[]), &anchor(), created(), n, gen, None).unwrap_err();
         assert!(e.contains("no token"), "{e}");
         let other = include_bytes!("../../spec/tsa/rsa-other-anchor.tsr");
-        let e = accept_response(&response(0, other), &anchor(), created(), n, gen).unwrap_err();
+        let e = accept_response(&response(0, other), &anchor(), created(), n, gen, None).unwrap_err();
         assert!(e.contains("another digest"), "{e}");
-        assert!(accept_response(b"\x30\x80", &anchor(), created(), n, gen).is_err());
+        assert!(accept_response(b"\x30\x80", &anchor(), created(), n, gen, None).is_err());
     }
 
     #[test]
@@ -1212,5 +1367,138 @@ mod tests {
             ),
             "2026-12-15T21:12:56.000Z"
         );
+    }
+
+    /// An edge fixture of make-edge.sh: a token with a nonce, and the nonce and genTime in it.
+    fn edge(token: &'static [u8]) -> (&'static [u8], u64, i64) {
+        let t = parse_token(token).unwrap();
+        let n = t.nonce.map(unsigned).unwrap();
+        (token, n.iter().fold(0u64, |a, &b| (a << 8) | u64::from(b)), t.gen_time)
+    }
+
+    #[test]
+    fn the_witness_takes_only_a_token_a_verifier_can_verify() {
+        let root = roots(include_bytes!("../../spec/tsa/edge-root.pem"));
+        let other = roots(include_bytes!("../../spec/tsa/other-root.pem"));
+        let (ok, n, gen) = edge(include_bytes!("../../spec/tsa/edge-ok.tsr"));
+        let got = accept_response(&response(0, ok), &anchor(), created(), n, gen, None).unwrap();
+        assert_eq!((got.token.as_slice(), got.gen_time_ms), (ok, gen));
+        // With TSA_ROOTS, the chain is checked too.
+        assert!(accept_response(&response(0, ok), &anchor(), created(), n, gen, Some(&root)).is_ok());
+        let e = accept_response(&response(0, ok), &anchor(), created(), n, gen, Some(&other)).unwrap_err();
+        assert!(e.contains("could not verify") && e.contains("does not chain"), "{e}");
+        // An algorithm of no verifier (P-521), a key no verifier uses, an unknown critical extension.
+        let (p521, n, gen) = edge(include_bytes!("../../spec/tsa/edge-p521.tsr"));
+        let e = accept_response(&response(0, p521), &anchor(), created(), n, gen, None).unwrap_err();
+        assert!(
+            e.contains("could not verify") && e.contains("unsupported algorithm"),
+            "{e}"
+        );
+        let (big, n, gen) = edge(include_bytes!("../../spec/tsa/edge-bigexp.tsr"));
+        let e = accept_response(&response(0, big), &anchor(), created(), n, gen, None).unwrap_err();
+        assert!(e.contains("does not verify"), "{e}");
+        let (crit, n, gen) = edge(include_bytes!("../../spec/tsa/edge-critical.tsr"));
+        let e = accept_response(&response(0, crit), &anchor(), created(), n, gen, None).unwrap_err();
+        assert!(e.contains("1.3.6.1.4.1.99999.2"), "{e}");
+    }
+
+    #[test]
+    fn issuers_need_key_cert_sign_and_no_unknown_critical_extension() {
+        let edge_root = roots(include_bytes!("../../spec/tsa/edge-root.pem"));
+        let v = |tok: &[u8], r: &[Vec<u8>]| verify_token(&b64(tok), &anchor(), created(), Some(r));
+        assert!(matches!(
+            v(include_bytes!("../../spec/tsa/edge-ok.tsr"), &edge_root),
+            TsaResult::Verified { .. }
+        ));
+        let got = v(include_bytes!("../../spec/tsa/edge-critical.tsr"), &edge_root);
+        assert!(
+            matches!(&got, TsaResult::NotChecked(w) if w.contains("1.3.6.1.4.1.99999.2")),
+            "{got:?}"
+        );
+        let nokcs = roots(include_bytes!("../../spec/tsa/edge-nokcs-root.pem"));
+        let got = v(include_bytes!("../../spec/tsa/edge-nokcs.tsr"), &nokcs);
+        assert!(
+            matches!(&got, TsaResult::NotChecked(w) if w.contains("does not chain")),
+            "{got:?}"
+        );
+        // A key no verifier uses: its signature does not verify; P-521: not checked.
+        assert!(matches!(
+            v(include_bytes!("../../spec/tsa/edge-bigexp.tsr"), &edge_root),
+            TsaResult::Failed(_)
+        ));
+        assert!(matches!(
+            v(include_bytes!("../../spec/tsa/edge-p521.tsr"), &edge_root),
+            TsaResult::NotChecked(_)
+        ));
+        assert_eq!(
+            oid_text(&[0x2b, 6, 1, 4, 1, 0x86, 0x8d, 0x1f, 2]),
+            "1.3.6.1.4.1.99999.2"
+        );
+    }
+
+    #[test]
+    fn rsa_key_limits() {
+        assert_eq!(
+            (rsa_bits(&[]), rsa_bits(&[0]), rsa_bits(&[0, 0]), rsa_bits(&[1, 0])),
+            (0, 0, 0, 9)
+        );
+        for (e, ok) in [
+            (&[][..], false),
+            (&[0][..], false),
+            (&[1][..], false),
+            (&[2][..], false),
+            (&[3][..], true),
+            (&[4][..], false),
+            (&[1, 0, 1][..], true),
+            (&[0, 1, 0, 1][..], true),
+            (&[1, 0xff, 0xff, 0xff, 0xff][..], true),  // 2^33 - 1
+            (&[2, 0, 0, 0, 1][..], false),             // 2^33 + 1
+            (&[1, 0, 0, 0, 0, 0, 0, 0, 1][..], false), // more than 64 bits
+        ] {
+            assert_eq!(rsa_exponent_ok(e), ok, "{e:?}");
+        }
+        // An empty or zero modulus: not an RSA key of 2,048 to 8,192 bits, never a panic.
+        for n in [&[][..], &[0][..]] {
+            let got = verify_sig(
+                &PubKey::Rsa { n, e: &[1, 0, 1] },
+                Scheme::Rsa,
+                HashAlg::Sha256,
+                &[0; 32],
+                &[0; 256],
+            );
+            assert_eq!(got, Err("unsupported algorithm: an RSA key of 0 bits".into()));
+        }
+    }
+
+    fn time(tag: u8, body: &[u8]) -> R<i64> {
+        asn1_time(Tlv { tag, body, raw: &[] })
+    }
+
+    #[test]
+    fn a_time_is_ascii_digits_only() {
+        // A multi-byte character where a digit belongs: an error, never a panic (it once sliced
+        // inside the character).
+        assert!(time(0x18, b"12\xe2\x82\xac0101000000Z").is_err());
+        assert!(time(0x17, b"1\xe2\x82\xac0101000000Z").is_err());
+        assert!(time(0x17, b"\xe2\x82\xac10101000000Z").is_err());
+        assert!(time(0x18, b"2026121521125\xe2\x82\xacZ").is_err());
+        // A sign or a space in the year is not a digit (Python and TypeScript read it so too).
+        assert!(time(0x18, b"+2020101000000Z").is_err());
+        assert!(time(0x18, b"-2020101000000Z").is_err());
+        assert!(time(0x17, b"+61213000000Z").is_err());
+        assert!(time(0x17, b" 61213000000Z").is_err());
+        // Year 0 of a GeneralizedTime is year 0 (proleptic Gregorian), in every verifier.
+        assert_eq!(time(0x18, b"00000101000000Z"), Ok(-62_167_219_200_000));
+        assert_eq!(time(0x18, b"00991231235959.9Z"), Ok(-59_011_459_200_100));
+        // A token whose certificate holds such a time fails, as a broken token.
+        // (The intermediate's notBefore: not the signer's certificate, so nothing else breaks.)
+        let r = roots(include_bytes!("../../spec/tsa/root-rsa.pem"));
+        for junk in [&b"\xe2\x82\xac"[..], b"+"] {
+            let t = crate::vectors::tsa_inter_time_changed(junk);
+            assert!(matches!(
+                verify_token(&b64(&t), &anchor(), created(), Some(&r)),
+                TsaResult::Failed(_)
+            ));
+        }
     }
 }
