@@ -5,7 +5,7 @@
 //   node scripts/fuzz-seeds.mjs core/fuzz/corpus
 //
 // Writes <dir>/<target>/<n>.json for the targets pack, keys, receipt and tool_definition, and
-// <dir>/tsa/<n>.der (the DER tokens and certificates of spec/tsa) for tsa.
+// <dir>/tsa/<n>.der (the DER tokens, also after an 8-byte nonce, and certificates of spec/tsa) for tsa.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,7 +71,8 @@ seeds.tsa = fs
   .sort()
   .flatMap((f) =>
     f.endsWith(".tsr")
-      ? [fs.readFileSync(path.join(tsaDir, f))]
+      ? // As a token, and after an 8-byte nonce (the target reads the witness's nonce from there).
+        [fs.readFileSync(path.join(tsaDir, f)), Buffer.concat([Buffer.alloc(8), fs.readFileSync(path.join(tsaDir, f))])]
       : f.endsWith(".pem")
         ? der(fs.readFileSync(path.join(tsaDir, f), "utf8"))
         : [],
