@@ -12,6 +12,11 @@ import { base64Decode } from "./ots.js";
 export const MAX_TOKEN_BYTES = 65_536;
 /** The longest certificate chain, the signer's certificate included. */
 export const MAX_CHAIN = 8;
+/** The most certificate signatures a verifier checks for one token's chain (§4.1): 2 × MAX_CHAIN. */
+export const MAX_SIGNATURE_CHECKS = 2 * MAX_CHAIN;
+/** The longest standard base64 of a token of MAX_TOKEN_BYTES: a longer `tsa` is refused before it
+ * is decoded. */
+export const MAX_TOKEN_BASE64 = Math.ceil(MAX_TOKEN_BYTES / 3) * 4;
 const SKEW_MS = 300_000;
 
 export type TsaResult =
@@ -193,6 +198,13 @@ function daysFromCivil(y0: number, m: number, d: number): number {
   return era * 146_097 + doe - 719_468;
 }
 
+/** The days of month `m` of year `y` (proleptic Gregorian): a date past them is no date. */
+function daysInMonth(y: number, m: number): number {
+  if (m === 4 || m === 6 || m === 9 || m === 11) return 30;
+  if (m === 2) return y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0) ? 29 : 28;
+  return 31;
+}
+
 function asn1Time(t: Tlv): number {
   const s = new TextDecoder("latin1").decode(t.body);
   let y: number;
@@ -214,7 +226,7 @@ function asn1Time(t: Tlv): number {
     if (t.tag !== 0x18 || !/^\.[0-9]+$/.test(tail)) throw new TsaError("the token is malformed: a malformed time");
     msec = Number(tail.slice(1, 4).padEnd(3, "0"));
   }
-  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h <= 23 && mi <= 59 && se <= 59))
+  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= daysInMonth(y, mo) && h <= 23 && mi <= 59 && se <= 59))
     throw new TsaError("the token is malformed: a malformed time");
   return ((daysFromCivil(y, mo, d) * 24 + h) * 60 + mi) * 60_000 + se * 1000 + msec;
 }
@@ -309,7 +321,13 @@ function cert(raw: Uint8Array): Cert {
   const t = new Items(tbs);
   t.optional(0xa0);
   const serial = unsigned(t.take(INT, "a certificate serial number").body);
-  t.take(SEQ, "a certificate");
+  // The signature algorithm outside the signed part is read here, as an algorithm identifier, and
+  // must be the one inside it (RFC 5280 §4.1.1.2): a malformed one breaks the token at step 1 in
+  // every verifier.
+  const innerAlg = t.take(SEQ, "a certificate signature algorithm");
+  algId(sigAlgT);
+  if (!eq(innerAlg.raw, sigAlgT.raw))
+    throw new TsaError("the token is malformed: a certificate's two signature algorithms differ");
   const issuer = t.take(SEQ, "a certificate issuer").raw;
   const validity = new Items(t.take(SEQ, "a certificate validity"));
   const nb = validity.next();
@@ -328,7 +346,9 @@ function cert(raw: Uint8Array): Cert {
   const ext = t.optional(0xa3);
   if (ext) {
     const seen: string[] = [];
-    for (const e of new Items(new Items(ext).take(SEQ, "certificate extensions")).all()) {
+    const exts = whole(ext.body);
+    if (exts.tag !== SEQ) throw new TsaError("the token is malformed: certificate extensions");
+    for (const e of new Items(exts).all()) {
       const x = new Items(e);
       const o = hex(x.take(OID, "a certificate extension").body);
       const b = x.optional(BOOL);
@@ -538,8 +558,13 @@ function parseToken(der: Uint8Array): Token {
     else if (o === O.MESSAGE_DIGEST) md = v;
     else if (o === O.SIGNING_CERT || o === O.SIGNING_CERT_V2) {
       if (ess) throw new TsaError("the token is malformed: two signing certificate attributes");
+      // SigningCertificate(V2): certs, then policies (optional), and nothing else; its first
+      // ESSCertID(v2): [hashAlgorithm], certHash, then issuerSerial (optional).
+      if (v.tag !== SEQ) throw new TsaError("the token is malformed: the signing certificate");
       const sc = new Items(v);
       const ids = new Items(sc.take(SEQ, "the signing certificate"));
+      sc.optional(SEQ);
+      sc.end("the signing certificate");
       const one = new Items(ids.take(SEQ, "the signing certificate"));
       let alg: Hash;
       if (o === O.SIGNING_CERT) alg = "sha1";
@@ -548,7 +573,10 @@ function parseToken(der: Uint8Array): Token {
         if (!got) throw new TsaError("the token is malformed: the signing certificate hash algorithm");
         alg = got;
       } else alg = "sha256";
-      ess = [alg, one.take(OCTETS, "the signing certificate hash").body];
+      const essHash = one.take(OCTETS, "the signing certificate hash").body;
+      one.optional(SEQ);
+      one.end("the signing certificate");
+      ess = [alg, essHash];
     }
   }
   if (!ctype || ctype.tag !== OID || hex(ctype.body) !== O.TST_INFO)
@@ -567,6 +595,14 @@ function parseToken(der: Uint8Array): Token {
   mi.end("the message imprint");
   t.take(INT, "the TSTInfo serial number");
   const genTime = asn1Time(t.take(0x18, "the genTime"));
+  // Then accuracy, ordering, nonce, tsa ([0]) and extensions ([1]), each optional, in that order,
+  // and nothing after them.
+  t.optional(SEQ);
+  t.optional(BOOL);
+  t.optional(INT);
+  t.optional(0xa0);
+  t.optional(0xa1);
+  t.end("the TSTInfo");
   return {
     certs,
     econtent: econtent.body,
@@ -647,6 +683,8 @@ export function verifyToken(
   createdMs: number,
   roots: Uint8Array[] | null,
 ): TsaResult {
+  if (typeof token === "string" && token.length > MAX_TOKEN_BASE64)
+    return { kind: "failed", why: `the token is longer than ${MAX_TOKEN_BYTES} bytes` };
   const der = typeof token === "string" ? b64(token) : null;
   if (!der) return { kind: "failed", why: "tsa is not standard base64" };
   if (der.length > MAX_TOKEN_BYTES) return { kind: "failed", why: `the token is longer than ${MAX_TOKEN_BYTES} bytes` };
@@ -707,6 +745,9 @@ function check(der: Uint8Array, anchorHash: string, createdMs: number, roots: Ui
   if (signerWhy) return { kind: "not_checked", why: signerWhy };
   const chain: Cert[] = [signer];
   let unsupported: string | null = null;
+  // A hostile token can hold many would-be issuers with costly keys: at most MAX_SIGNATURE_CHECKS
+  // certificate signatures are checked, each (certificate, issuer) pair once.
+  const checked = new Map<string, { ok: boolean; why: string | null }>();
   while (chain.length <= MAX_CHAIN) {
     const cur = chain[chain.length - 1];
     if (roots.some((r) => eq(r, cur.raw)))
@@ -728,14 +769,26 @@ function check(der: Uint8Array, anchorHash: string, createdMs: number, roots: Ui
         unsupported = why;
         continue;
       }
-      try {
-        if (issuedBy(cur, cand)) {
-          next = cand;
-          break;
+      const pair = `${hex(cur.raw)} ${hex(cand.raw)}`;
+      let got = checked.get(pair);
+      if (!got) {
+        if (checked.size >= MAX_SIGNATURE_CHECKS)
+          return {
+            kind: "not_checked",
+            why: `the chain needs more than ${MAX_SIGNATURE_CHECKS} certificate signatures checked`,
+          };
+        try {
+          got = { ok: issuedBy(cur, cand), why: null };
+        } catch (e) {
+          if (e instanceof Unsupported) got = { ok: false, why: e.message };
+          else throw e;
         }
-      } catch (e) {
-        if (e instanceof Unsupported) unsupported = e.message;
-        else throw e;
+        checked.set(pair, got);
+      }
+      if (got.why !== null) unsupported = got.why;
+      else if (got.ok) {
+        next = cand;
+        break;
       }
     }
     if (!next) break;

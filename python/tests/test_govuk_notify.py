@@ -113,7 +113,9 @@ def test_send_email_records_decision_origin_and_notification_id(local_recorder, 
 
 def test_every_send_and_the_tool_list(local_recorder, client, tmp_path):
     n = wrap_notify(
-        client, agent="benefits-bot", instruction=lambda: "Text 07700 900123, and write to A. Applicant at SW1A 2AA."
+        client,
+        agent="benefits-bot",
+        instruction=lambda: "Text 07700 900123, and write to A. Applicant, 1 Example Street, SW1A 2AA.",
     )
     n.send_sms_notification("+44 7700 900123", TEMPLATE_ID)
     n.send_letter_notification(
@@ -159,27 +161,22 @@ def test_recipient_origin_matching():
     assert recipient_origin("sms", "02079460000", "call 020 7946 0000 please") == "instruction"
     assert recipient_origin("sms", "+442079460000", "call 020 7946 0000 please") == "instruction"
     assert recipient_origin("sms", "07700900999", "call 020 7946 0000 please") == "not_in_instruction"
-    # A UK letter: its first line and its postcode, both; the postcode alone is not enough.
+    # A letter: every non-empty address line, the street included; a postcode alone is not enough.
     uk = {"address_line_1": "Jo Bloggs", "address_line_2": "1 High Street", "address_line_3": "SW1A 2AA"}
-    assert recipient_origin("letter", uk, "Write to jo bloggs, sw1a2aa.") == "instruction"
-    assert recipient_origin("letter", uk, i) == "not_in_instruction"  # SW1A 2AA, but not Jo Bloggs
-    assert recipient_origin("letter", uk, "Write to Jo Bloggs at SW1A 2AB") == "not_in_instruction"
+    assert recipient_origin("letter", uk, "Write to jo bloggs, 1 high street, sw1a2aa.") == "instruction"
+    assert recipient_origin("letter", uk, "Write to Jo Bloggs at SW1A 2AA") == "not_in_instruction"
+    assert recipient_origin("letter", uk, i) == "not_in_instruction"
     # A postcode inside a longer run of letters and digits is not that postcode.
     w1 = {"address_line_1": "Jo Bloggs", "address_line_3": "W1 1AA"}
     assert recipient_origin("letter", w1, "Jo Bloggs ref XW11AAB") == "not_in_instruction"
-    # Abroad: the last line is the country, which many people share; every line must be there.
-    fr = {
-        "address_line_1": "Jo Bloggs",
-        "address_line_2": "12 Rue Exemple",
-        "address_line_3": "75001 Paris",
-        "address_line_4": "France",
-    }
-    assert recipient_origin("letter", fr, "Send it to France") == "not_in_instruction"
-    assert recipient_origin("letter", fr, "Jo Bloggs in France") == "not_in_instruction"
-    assert recipient_origin("letter", fr, "Jo Bloggs, 12 Rue Exemple, 75001 Paris, France") == "instruction"
-    bfpo = {"address_line_1": "Jo Bloggs", "address_line_2": "Unit 1", "address_line_3": "BFPO 1234"}
-    assert recipient_origin("letter", bfpo, "Jo Bloggs BFPO 1234") == "not_in_instruction"
-    assert recipient_origin("letter", bfpo, "Jo Bloggs, Unit 1, BFPO 1234") == "instruction"
+    # A first line that is the postcode, or one character, names nobody: never a match.
+    pc = {"address_line_1": "SW1A 2AA", "address_line_2": "SW1A 2AA"}
+    assert recipient_origin("letter", pc, "SW1A 2AA") == "not_in_instruction"
+    one = {"address_line_1": "A", "address_line_2": "SW1A 2AA"}
+    assert recipient_origin("letter", one, "A SW1A 2AA") == "not_in_instruction"
+    # SMS: the UK trunk prefix "(0)" after +44 is read; a recipient with letters is no number.
+    assert recipient_origin("sms", "07700900123", "Text +44 (0)7700 900123 please") == "instruction"
+    assert recipient_origin("sms", "07700900123abc", "Text 07700900123") == "not_in_instruction"
     assert recipient_origin("email", "a@example.org", None) == "unknown"
     assert recipient_origin("email", "a@example.org", "   ") == "unknown"
     assert recipient_origin("letter", {"address_line_1": ""}, i) == "unknown"
@@ -274,3 +271,13 @@ def test_recipient_matching_is_linear_on_long_input():
         recipient_origin("email", "a@example.org", c * 200_000)
         recipient_origin("sms", "07700900123", c * 200_000)
         assert time.monotonic() - start < 2
+
+
+def test_recipient_origin_matches_the_shared_cases():
+    """spec/notify-recipient-cases.json: the TypeScript SDK runs the same rows. ASCII only: no
+    lookalike (straße, ſ, the Kelvin sign, a ligature, other digits) and no zero-width or control
+    character matches."""
+    doc = json.loads((Path(__file__).resolve().parents[2] / "spec" / "notify-recipient-cases.json").read_text())
+    assert len(doc["cases"]) >= 50
+    for kind, recipient, instruction, want in doc["cases"]:
+        assert recipient_origin(kind, recipient, instruction) == want, (kind, recipient, instruction)

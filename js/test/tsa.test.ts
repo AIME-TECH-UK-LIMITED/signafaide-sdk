@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { readCertificates, tsaRules, verifyToken } from "../src/tsa.js";
+import { MAX_TOKEN_BASE64, readCertificates, tsaRules, verifyToken } from "../src/tsa.js";
 
 const TSA = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../spec/tsa");
 const ANCHOR = "4d13691174245d94af5643e0a5e225a8ee65590241f8cef84e676a2fc008846b";
@@ -127,5 +127,22 @@ describe("RFC 3161 tokens", () => {
       why: "the TSA's certificate does not chain to a TSA trust anchor given",
     });
     expect(verifyToken(token("edge-p521.tsr"), ANCHOR, CREATED, edge).kind).toBe("not_checked");
+  });
+
+  it("refuses a day past the end of its month, and a base64 too long for a token before decoding it", () => {
+    for (const [body, ok] of [
+      ["20260231000000Z", false],
+      ["20250229000000Z", false],
+      ["21000229000000Z", false],
+      ["20000229000000Z", true],
+    ] as const) {
+      if (ok) time(0x18, body);
+      else expect(() => time(0x18, body)).toThrow(/malformed time/);
+    }
+    expect(MAX_TOKEN_BASE64).toBe(87_384);
+    expect(verifyToken("A".repeat(MAX_TOKEN_BASE64 + 4), ANCHOR, CREATED, null)).toEqual({
+      kind: "failed",
+      why: "the token is longer than 65536 bytes",
+    });
   });
 });

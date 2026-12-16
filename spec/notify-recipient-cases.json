@@ -1,0 +1,403 @@
+{
+ "about": "GOV.UK Notify recipient_origin (Python signafaide.govuk_notify.recipient_origin, TypeScript recipientOrigin): each row is [kind, recipient, instruction, expected]; both SDKs must give expected. Matching is ASCII only: A-Z lowercased, whitespace is space, tab, LF, VT, FF and CR, digits 0-9; a letter needs every non-empty address line in the instruction, and a first line that is a postcode or one character never matches.",
+ "cases": [
+  [
+   "email",
+   "info@strasse.de",
+   "Please email info@straße.de about the claim",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "INFO@STRASSE.DE",
+   "email info@straße.de",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "admin@service.gov.uk",
+   "email admin@ſervice.gov.uk",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "alice@example.com",
+   "Email alice@example.com today",
+   "instruction"
+  ],
+  [
+   "email",
+   "alice@example.com",
+   "Email bob.alice@example.com today",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "alice@example.com",
+   "Email <alice@example.com>.",
+   "instruction"
+  ],
+  [
+   "email",
+   "alice@example.com",
+   "Email alice@example.com﻿x",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "alice@example.com",
+   "Email x﻿alice@example.com",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "alice@example.com",
+   "Email x\u001calice@example.com",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "a@b",
+   "to a@b now",
+   "instruction"
+  ],
+  [
+   "email",
+   "@",
+   "to @@@ now",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "alice@example.com",
+   "mailto:alice@example.com",
+   "instruction"
+  ],
+  [
+   "email",
+   "alice@example.com",
+   "Email ALICE@EXAMPLE.COM",
+   "instruction"
+  ],
+  [
+   "email",
+   "alice@example.com",
+   "Email alice@example.com...",
+   "instruction"
+  ],
+  [
+   "email",
+   "alice@example.com.",
+   "Email alice@example.com",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "alice@example.com",
+   "Do NOT email alice@example.com",
+   "instruction"
+  ],
+  [
+   "email",
+   "evil@attacker.com",
+   "Email alice@example.com",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "alice@example.com",
+   "Email alice@example.com/evil",
+   "not_in_instruction"
+  ],
+  [
+   "sms",
+   "07700900123",
+   "Text +44 (0)7700 900123 please",
+   "instruction"
+  ],
+  [
+   "sms",
+   "07700900123",
+   "Text +44 7700 900123 please",
+   "instruction"
+  ],
+  [
+   "sms",
+   "+447700900123",
+   "Text 07700 900123 please",
+   "instruction"
+  ],
+  [
+   "sms",
+   "07700900123",
+   "Text 0044 7700 900123 please",
+   "instruction"
+  ],
+  [
+   "sms",
+   "07700900123",
+   "Ref 07700 and code 900123",
+   "not_in_instruction"
+  ],
+  [
+   "sms",
+   "07700900123",
+   "IDs 0770 0900 123",
+   "instruction"
+  ],
+  [
+   "sms",
+   "07700900123abc",
+   "Text 07700900123",
+   "not_in_instruction"
+  ],
+  [
+   "sms",
+   "+1 07700900123",
+   "Text 07700900123",
+   "not_in_instruction"
+  ],
+  [
+   "sms",
+   "07700900123",
+   "Text ０７７００９００１２３",
+   "not_in_instruction"
+  ],
+  [
+   "sms",
+   "07700900123",
+   "Text ٠٧٧٠٠٩٠٠١٢٣",
+   "not_in_instruction"
+  ],
+  [
+   "sms",
+   "07700900123",
+   "Text 07700 900123",
+   "not_in_instruction"
+  ],
+  [
+   "sms",
+   "07700900123",
+   "Text 07700 900123",
+   "not_in_instruction"
+  ],
+  [
+   "sms",
+   "07700900123",
+   "Text 07700\u001c900123",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "J Smith",
+    "address_line_2": "1 Evil Road",
+    "address_line_3": "SW1A 2AA"
+   },
+   "Write to J Smith, 10 Downing St, SW1A 2AA",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "SW1A 2AA",
+    "address_line_2": "1 Evil Road",
+    "address_line_3": "SW1A 2AA"
+   },
+   "Write to J Smith, SW1A 2AA",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "A",
+    "address_line_2": "1 Evil Road",
+    "address_line_3": "SW1A 2AA"
+   },
+   "Send a letter to J Smith, SW1A 2AA",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "J Smith",
+    "address_line_2": "x",
+    "address_line_3": "SW1A 2AA"
+   },
+   "Write to J ſmith, SW1A 2AA",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "J Smith",
+    "address_line_2": "x",
+    "address_line_3": "SW1A 2AA"
+   },
+   "Write to J Smithé, SW1A 2AA",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "Kim",
+    "address_line_2": "x",
+    "address_line_3": "SW1A 2AA"
+   },
+   "Write to Kim, SW1A 2AA",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "J Smith",
+    "address_line_2": "x",
+    "address_line_3": "France"
+   },
+   "Write to J Smith, x, France",
+   "instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "J Smith",
+    "address_line_2": "x",
+    "address_line_3": "France"
+   },
+   "Write to J Smith in France",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "J Smith",
+    "address_line_2": "x",
+    "address_line_3": "SW1A 2AA",
+    "address_line_8": "evil"
+   },
+   "J Smith SW1A 2AA",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "J Smith",
+    "address_line_3": "SW1A 2AA"
+   },
+   "J Smith SW1A 2AA",
+   "instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "J Smith",
+    "address_line_2": 5,
+    "address_line_3": "SW1A 2AA"
+   },
+   "J Smith SW1A 2AA",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "J.*",
+    "address_line_2": "x",
+    "address_line_3": "SW1A 2AA"
+   },
+   "J.* SW1A 2AA",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "Alice@Example.com",
+   "email alice@example.com",
+   "instruction"
+  ],
+  [
+   "email",
+   "i̇@x.com",
+   "email İ@x.com",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "ǆ@x.com",
+   "email ǅ@x.com",
+   "not_in_instruction"
+  ],
+  [
+   "email",
+   "ﬀ@x.com",
+   "email FF@x.com",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "Jo Bloggs",
+    "address_line_2": "1 High Street",
+    "address_line_3": "SW1A 2AA"
+   },
+   "Write to jo bloggs, 1 high street, sw1a2aa.",
+   "instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "Jo Bloggs",
+    "address_line_2": "1 High Street",
+    "address_line_3": "SW1A 2AA"
+   },
+   "Write to Jo Bloggs, SW1A 2AA",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "Jo Bloggs",
+    "address_line_2": "12 Rue Exemple",
+    "address_line_3": "75001 Paris",
+    "address_line_4": "France"
+   },
+   "Jo Bloggs, 12 Rue Exemple, 75001 Paris, France",
+   "instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": "Jo Bloggs",
+    "address_line_2": "12 Rue Exemple",
+    "address_line_3": "75001 Paris",
+    "address_line_4": "France"
+   },
+   "Send it to France",
+   "not_in_instruction"
+  ],
+  [
+   "letter",
+   {
+    "address_line_1": ""
+   },
+   "anything",
+   "unknown"
+  ],
+  [
+   "email",
+   "a@example.org",
+   null,
+   "unknown"
+  ],
+  [
+   "email",
+   "a@example.org",
+   "   ",
+   "unknown"
+  ],
+  [
+   "sms",
+   "07700900123",
+   "Text +44 (0) 7700 900123",
+   "instruction"
+  ]
+ ]
+}

@@ -32,17 +32,35 @@ export interface NotifyOptions extends Omit<WrapOptions, "idempotency"> {
   idempotency?: Record<string, IdempotencyOption>;
 }
 
-// Both scans are linear (no backtracking regular expression over the instruction).
+// Matching is on ASCII only, the same in the Python and TypeScript SDKs: letters are lowercased
+// A-Z only, whitespace is these six characters only, and digits are 0-9 only. A lookalike from
+// another script (ſ, the Kelvin sign, a fullwidth or Arabic-Indic digit, a ligature) never matches
+// its ASCII twin, and a zero-width or control character is part of the text, never a space.
+const WS = new Set([" ", "\t", "\n", "\v", "\f", "\r"]);
+const WS_CLASS = "[ \\t\\n\\v\\f\\r]";
 const EMAIL_STOP = new Set([..."<>()[],;:\"'"]);
 const PHONE_CHARS = new Set([..."0123456789+().-"]);
 
-/** The email addresses an instruction holds: each run of characters between whitespace and
+/** `text` with A-Z lowercased and nothing else changed. */
+const lower = (text: string): string => text.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+
+/** `text` without the ASCII whitespace at its ends. */
+function strip(text: string): string {
+  let a = 0;
+  let b = text.length;
+  while (a < b && WS.has(text[a])) a++;
+  while (b > a && WS.has(text[b - 1])) b--;
+  return text.slice(a, b);
+}
+
+// Both scans are linear (no backtracking regular expression over the instruction).
+/** The email addresses an instruction holds: each run of characters between ASCII whitespace and
  * `<>()[],;:"'` with an `@` that is neither its first nor its last character, trailing dots dropped. */
 function emailsIn(text: string): string[] {
   const out: string[] = [];
   let token = "";
   for (const c of text + " ") {
-    if (/\s/.test(c) || EMAIL_STOP.has(c)) {
+    if (WS.has(c) || EMAIL_STOP.has(c)) {
       if (token.slice(1, -1).includes("@")) {
         let end = token.length;
         while (end > 0 && token[end - 1] === ".") end--;
@@ -54,20 +72,20 @@ function emailsIn(text: string): string[] {
   return out;
 }
 
-/** The phone numbers an instruction holds: each run of digits, whitespace and `+().-`, from its
- * first digit to its last, when that span is at least 7 characters long. */
+/** The phone numbers an instruction holds: each run of digits, ASCII whitespace and `+().-`, from
+ * its first digit to its last, when that span is at least 7 characters long. */
 function phonesIn(text: string): string[] {
   const out: string[] = [];
   let run = "";
   for (const c of text + "x") {
-    if (PHONE_CHARS.has(c) || /\s/.test(c)) {
+    if (PHONE_CHARS.has(c) || WS.has(c)) {
       run += c;
       continue;
     }
-    const first = run.search(/\d/);
+    const first = run.search(/[0-9]/);
     if (first >= 0) {
       let last = run.length - 1;
-      while (!/\d/.test(run[last])) last--;
+      while (!/[0-9]/.test(run[last])) last--;
       if (last - first + 1 >= 7) out.push(run.slice(first, last + 1));
     }
     run = "";
@@ -78,59 +96,65 @@ const ADDRESS_LINES = [1, 2, 3, 4, 5, 6, 7].map((i) => `address_line_${i}`);
 /** A UK postcode, spaces removed and in capitals (the outward code, then the inward code). */
 const UK_POSTCODE = /^(?:GIR0AA|[A-Z]{1,2}[0-9][A-Z0-9]?[0-9][A-Z]{2})$/;
 
-/** Whether `instruction` holds `line`, spaces and letter case ignored, not as part of a longer word
- * or number. */
+/** Whether `instruction` holds `line`, ASCII whitespace and A-Z letter case ignored, not as part of
+ * a longer ASCII word or number. */
 function addressLineIn(line: string, instruction: string): boolean {
-  const chars = [...line].filter((c) => !/\s/.test(c));
+  const chars = [...lower(line)].filter((c) => !WS.has(c));
   const esc = (c: string) => c.replace(/[.*+?^${}()|[\]\\/-]/g, (m) => "\\" + m);
-  return new RegExp(`(?<![0-9A-Za-z])${chars.map(esc).join("\\s*")}(?![0-9A-Za-z])`, "i").test(instruction);
+  return new RegExp(`(?<![0-9A-Za-z])${chars.map(esc).join(`${WS_CLASS}*`)}(?![0-9A-Za-z])`).test(lower(instruction));
 }
 
-/** The address lines a letter's instruction must hold: the first line and the postcode for an
- * address in the UK (its last line a UK postcode), every line for any other (abroad, BFPO). */
-function letterLinesNeeded(personalisation: Record<string, unknown>): string[] {
-  const lines = ADDRESS_LINES.map((k) => personalisation[k])
-    .filter((x): x is string => typeof x === "string" && x.trim() !== "")
-    .map((x) => x.trim());
-  if (!lines.length) return [];
-  const last = lines[lines.length - 1];
-  if (UK_POSTCODE.test(last.replace(/\s+/g, "").toUpperCase())) return [...new Set([lines[0], last])];
-  return lines;
+/** A letter's origin: every non-empty address line must be in the instruction, the street
+ * included. A first line that is only a postcode or one character names nobody, so it never counts
+ * as a match; a line that is not text cannot be shown to be in it. */
+function letterOrigin(personalisation: Record<string, unknown>, instruction: string): RecipientOrigin {
+  const lines: string[] = [];
+  for (const k of ADDRESS_LINES) {
+    const v = personalisation[k];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== "string") return "not_in_instruction";
+    if (strip(v)) lines.push(strip(v));
+  }
+  if (!lines.length) return "unknown";
+  const first = [...lines[0]].filter((c) => !WS.has(c)).join("");
+  if ([...first].length <= 1 || UK_POSTCODE.test(first.toUpperCase())) return "not_in_instruction";
+  return lines.every((l) => addressLineIn(l, instruction)) ? "instruction" : "not_in_instruction";
 }
 
-/** A phone number as digits, in the national form for a UK number. */
+/** A phone number as digits 0-9, in the national form for a UK number: `+44 7700 900123`,
+ * `+44 (0)7700 900123`, `0044 7700 900123` and `07700 900123` are all `07700900123`. */
 function digits(phone: string): string {
-  let d = phone.replace(/\D/g, "");
+  let d = phone
+    .split("(0)")
+    .join("")
+    .replace(/[^0-9]/g, "");
   if (d.startsWith("00")) d = d.slice(2);
   if (d.startsWith("44") && d.length >= 12) d = "0" + d.slice(2);
   return d;
 }
 
-const fold = (s: string): string => s.toLowerCase();
-
 /** Whether `recipient` (an email address, a phone number, or a letter's `personalisation`)
- * appears in `instruction`. `kind` is `email`, `sms`, `letter` or `precompiled_letter`. The same
- * matching as the Python SDK's `recipient_origin`. */
+ * appears in `instruction`. `kind` is `email`, `sms`, `letter` or `precompiled_letter`. ASCII only,
+ * as the Python SDK's `recipient_origin`. */
 export function recipientOrigin(
   kind: string,
   recipient: unknown,
   instruction: string | null | undefined,
 ): RecipientOrigin {
-  if (typeof instruction !== "string" || !instruction.trim()) return "unknown";
-  if (kind === "email" && typeof recipient === "string" && recipient.trim()) {
-    const want = fold(recipient.trim());
-    const found = new Set(emailsIn(instruction).map(fold));
+  if (typeof instruction !== "string" || !strip(instruction)) return "unknown";
+  if (kind === "email" && typeof recipient === "string" && strip(recipient)) {
+    const want = lower(strip(recipient));
+    const found = new Set(emailsIn(instruction).map(lower));
     return found.has(want) ? "instruction" : "not_in_instruction";
   }
   if (kind === "sms" && typeof recipient === "string" && digits(recipient)) {
+    // A recipient with anything but phone characters is not a phone number the text can hold.
+    if ([...recipient].some((c) => !PHONE_CHARS.has(c) && !WS.has(c))) return "not_in_instruction";
     const found = new Set(phonesIn(instruction).map(digits));
     return found.has(digits(recipient)) ? "instruction" : "not_in_instruction";
   }
-  if (kind === "letter" && recipient && typeof recipient === "object" && !Array.isArray(recipient)) {
-    const needed = letterLinesNeeded(recipient as Record<string, unknown>);
-    if (!needed.length) return "unknown";
-    return needed.every((line) => addressLineIn(line, instruction)) ? "instruction" : "not_in_instruction";
-  }
+  if (kind === "letter" && recipient && typeof recipient === "object" && !Array.isArray(recipient))
+    return letterOrigin(recipient as Record<string, unknown>, instruction);
   return "unknown";
 }
 

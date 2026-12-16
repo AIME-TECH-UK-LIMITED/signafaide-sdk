@@ -162,3 +162,20 @@ def test_issuers_need_key_cert_sign_and_no_unknown_critical_extension():
     got = tsa.verify_token(token("edge-nokcs.tsr"), ANCHOR, CREATED, roots("edge-nokcs-root.pem"))
     assert got == ("not_checked", "the TSA's certificate does not chain to a TSA trust anchor given")
     assert tsa.verify_token(token("edge-p521.tsr"), ANCHOR, CREATED, edge)[0] == "not_checked"
+
+
+def test_dates_past_the_end_of_their_month_and_a_base64_too_long():
+    for body, ok in [
+        (b"20260231000000Z", False),
+        (b"20250229000000Z", False),
+        (b"21000229000000Z", False),
+        (b"20000229000000Z", True),
+    ]:
+        if ok:
+            _time(0x18, body)
+        else:
+            with pytest.raises(tsa.TsaError):
+                _time(0x18, body)
+    assert tsa.MAX_TOKEN_BASE64 == 87_384
+    long = "A" * (tsa.MAX_TOKEN_BASE64 + 4)
+    assert tsa.verify_token(long, ANCHOR, CREATED, None) == ("failed", "the token is longer than 65536 bytes")

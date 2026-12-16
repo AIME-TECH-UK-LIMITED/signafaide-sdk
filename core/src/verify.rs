@@ -1904,8 +1904,6 @@ fn check_client_sig(x: &Rec, agent_keys: &[AgentKey]) -> Result<SigKind> {
     )
 }
 
-/// Check 11 for one anchor: the proof's digest (the anchor hash, §4) and status, and each
-/// Bitcoin attestation against its block header when headers were supplied.
 /// Check 11 from the OpenTimestamps proofs of the anchors no RFC 3161 token fixes (§7).
 fn report_ots(acc: &mut [Acc], proofs: &[Ots]) {
     let unchecked: Vec<(u64, &str)> = proofs
@@ -1955,6 +1953,8 @@ fn report_ots(acc: &mut [Acc], proofs: &[Ots]) {
     }
 }
 
+/// Check 11 for one anchor: the proof's digest (the anchor hash, §4) and status, and each
+/// Bitcoin attestation against its block header when headers were supplied.
 fn ots_check(a: &Anchor, anchor_hash: &Hash, bitcoin: &Bitcoin) -> Result<Ots> {
     let bytes = STANDARD
         .decode(&a.ots)

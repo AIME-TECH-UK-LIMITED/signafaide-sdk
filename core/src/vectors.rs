@@ -1459,6 +1459,7 @@ pub fn tsa_variants() -> Vec<(&'static str, Value, Inputs)> {
             ..Inputs::default()
         }),
         ("spec 1.4: an RFC 3161 token signed with ECDSA on P-521, not an algorithm of 1.4: not checked", with_token(&valid, TSA_EDGE_P521), edge_roots()),
+        ("spec 1.4: an RFC 3161 token whose chain needs more than 16 certificate signatures checked: not checked", with_token(&valid, TSA_DER_CAP), der_edge_roots()),
         ("spec 1.4: two anchors, only the first with a token, both proofs confirmed and checked: the latest block is reported", two.clone(), Inputs {
             bitcoin: Some(headers.clone()),
             ..rsa_roots()
@@ -1471,6 +1472,18 @@ pub fn tsa_variants() -> Vec<(&'static str, Value, Inputs)> {
 }
 
 pub const TSA_EDGE_BIGEXP: &[u8] = include_bytes!("../../spec/tsa/edge-bigexp.tsr");
+pub const TSA_DER_OUTER_ALG: &[u8] = include_bytes!("../../spec/tsa/der-edge-outer-alg.tsr");
+pub const TSA_DER_TSTINFO_EXTRA: &[u8] = include_bytes!("../../spec/tsa/der-edge-tstinfo-extra.tsr");
+pub const TSA_DER_FEB31: &[u8] = include_bytes!("../../spec/tsa/der-edge-feb31.tsr");
+pub const TSA_DER_EXT_TRAILING: &[u8] = include_bytes!("../../spec/tsa/der-edge-ext-trailing.tsr");
+pub const TSA_DER_CAP: &[u8] = include_bytes!("../../spec/tsa/der-edge-cap.tsr");
+
+fn der_edge_roots() -> Inputs {
+    Inputs {
+        tsa_roots: Some(tsa_roots(include_bytes!("../../spec/tsa/der-edge-root.pem"))),
+        ..Inputs::default()
+    }
+}
 pub const TSA_EDGE_CRITICAL: &[u8] = include_bytes!("../../spec/tsa/edge-critical.tsr");
 pub const TSA_EDGE_NOKCS: &[u8] = include_bytes!("../../spec/tsa/edge-nokcs.tsr");
 pub const TSA_EDGE_P521: &[u8] = include_bytes!("../../spec/tsa/edge-p521.tsr");
@@ -1563,6 +1576,30 @@ pub fn tsa_tampered() -> Vec<(&'static str, &'static str, Value, Inputs)> {
             "spec 1.4: an RFC 3161 token signed with an RSA key whose public exponent is 2^33 + 1",
             with_token(&valid, TSA_EDGE_BIGEXP),
             edge_roots(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token whose intermediate certificate's outer signature algorithm is not DER",
+            with_token(&valid, TSA_DER_OUTER_ALG),
+            der_edge_roots(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token whose TSTInfo has a field after its last one",
+            with_token(&valid, TSA_DER_TSTINFO_EXTRA),
+            der_edge_roots(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token whose signer certificate is valid from 31 February",
+            with_token(&valid, TSA_DER_FEB31),
+            der_edge_roots(),
+        ),
+        (
+            "ots",
+            "spec 1.4: an RFC 3161 token whose signer certificate has bytes after its extensions, inside their wrapper",
+            with_token(&valid, TSA_DER_EXT_TRAILING),
+            der_edge_roots(),
         ),
         (
             "anchor",

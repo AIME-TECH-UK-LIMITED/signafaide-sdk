@@ -36,12 +36,14 @@ wrapper records the origin as a field of the decision's input, ``recipient_origi
 - ``unknown``: no instruction was given, or the recipient cannot be read (a precompiled letter
   carries its address inside the PDF).
 
-An email address matches when the instruction holds the same address (letter case ignored); a
-phone number when the instruction holds the same digits (``+44`` and ``0044`` read as ``0``); a
-letter, spaces and letter case ignored, when the instruction holds its first address line (usually
-the recipient's name) and its postcode, the last line, which Notify requires to be a UK postcode for
-an address in the UK; for any other address (abroad, whose last line is the country, or BFPO) when
-it holds every address line. Because the origin is a field, a rule decides what to do with it, On
+An email address matches when the instruction holds the same address; a phone number when the
+instruction holds the same digits (``+44``, ``+44 (0)`` and ``0044`` read as ``0``; a recipient with
+anything but digits, spaces and ``+().-`` never matches); a letter when the instruction holds every
+non-empty address line, the street included, spaces and letter case ignored. A letter whose first
+line is only a postcode or one character names nobody, so it never matches. Matching is ASCII only,
+as in the TypeScript SDK: A-Z letter case, whitespace that is a space, tab or line break, and digits
+0-9, so a lookalike from another script (ſ, the Kelvin sign, a ligature, a fullwidth digit) never
+matches its ASCII twin. The rows of ``spec/notify-recipient-cases.json`` hold for both. Because the origin is a field, a rule decides what to do with it, On
 or Calibrating like any other rule, for example ``Block notify_send_email when recipient_origin is
 not "instruction"`` in ``signafaide.checks.json`` (``templates/govuk-notify`` has it: it blocks
 ``not_in_instruction`` and ``unknown`` alike).
@@ -90,17 +92,36 @@ _PARAMS: Dict[str, tuple] = {
 
 Instruction = Union[str, Callable[[], Optional[str]], None]
 
-# Both scans are linear (no backtracking regular expression over the instruction).
+# Matching is on ASCII only, the same in the Python and TypeScript SDKs: letters are lowercased
+# A-Z only, whitespace is these six characters only, and digits are 0-9 only. A lookalike from
+# another script (ſ, the Kelvin sign, a fullwidth or Arabic-Indic digit, a ligature) never matches
+# its ASCII twin, and a zero-width or control character is part of the text, never a space.
+_WS = frozenset(" \t\n\v\f\r")
+_WS_CLASS = "[ \t\n\v\f\r]"
 _EMAIL_STOP = set("<>()[],;:\"'")
 _PHONE_CHARS = set("0123456789+().-")
 
 
+def _lower(text: str) -> str:
+    """*text* with A-Z lowercased and nothing else changed."""
+    return text.translate(_LOWER)
+
+
+_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
+
+
+def _strip(text: str) -> str:
+    """*text* without the ASCII whitespace at its ends."""
+    return text.strip("".join(_WS))
+
+
+# Both scans are linear (no backtracking regular expression over the instruction).
 def _emails_in(text: str) -> list:
-    """The email addresses *text* holds: each run of characters between whitespace and
+    """The email addresses *text* holds: each run of characters between ASCII whitespace and
     ``<>()[],;:"'`` with an ``@`` that is neither its first nor its last character, trailing dots dropped."""
     out, token = [], []
     for c in text + " ":
-        if c.isspace() or c in _EMAIL_STOP:
+        if c in _WS or c in _EMAIL_STOP:
             t = "".join(token)
             if "@" in t[1:-1]:
                 out.append(t.rstrip("."))
@@ -111,11 +132,11 @@ def _emails_in(text: str) -> list:
 
 
 def _phones_in(text: str) -> list:
-    """The phone numbers *text* holds: each run of digits, whitespace and ``+().-``, from its first
-    digit to its last, when that span is at least 7 characters long."""
+    """The phone numbers *text* holds: each run of digits, ASCII whitespace and ``+().-``, from its
+    first digit to its last, when that span is at least 7 characters long."""
     out, run = [], []
     for c in text + "x":
-        if c in _PHONE_CHARS or c.isspace():
+        if c in _PHONE_CHARS or c in _WS:
             run.append(c)
             continue
         r = "".join(run)
@@ -128,32 +149,42 @@ def _phones_in(text: str) -> list:
 
 _ADDRESS_LINES = tuple(f"address_line_{i}" for i in range(1, 8))
 # A UK postcode, spaces removed and in capitals (the outward code, then the inward code).
-_UK_POSTCODE = re.compile(r"(GIR0AA|[A-Z]{1,2}[0-9][A-Z0-9]?[0-9][A-Z]{2})")
+_UK_POSTCODE = re.compile(r"(GIR0AA|[A-Z]{1,2}[0-9][A-Z0-9]?[0-9][A-Z]{2})", re.ASCII)
 
 
 def _address_line_in(line: str, instruction: str) -> bool:
-    """Whether *instruction* holds *line*, spaces and letter case ignored, not as part of a longer
-    word or number."""
-    chars = [c for c in line if not c.isspace()]
-    pattern = r"(?<![0-9A-Za-z])" + r"\s*".join(re.escape(c) for c in chars) + r"(?![0-9A-Za-z])"
-    return re.search(pattern, instruction, re.IGNORECASE) is not None
+    """Whether *instruction* holds *line*, ASCII whitespace and A-Z letter case ignored, not as part
+    of a longer ASCII word or number."""
+    chars = [c for c in _lower(line) if c not in _WS]
+    pattern = r"(?<![0-9A-Za-z])" + (_WS_CLASS + "*").join(re.escape(c) for c in chars) + r"(?![0-9A-Za-z])"
+    return re.search(pattern, _lower(instruction), re.ASCII) is not None
 
 
-def _letter_lines_needed(personalisation: dict) -> list:
-    """The address lines a letter's instruction must hold: the first line and the postcode for an
-    address in the UK (its last line a UK postcode), every line for any other (abroad, BFPO)."""
-    lines = [x.strip() for x in (personalisation.get(k) for k in _ADDRESS_LINES) if isinstance(x, str) and x.strip()]
+def _letter_origin(personalisation: dict, instruction: str) -> str:
+    """A letter's origin: every non-empty address line must be in the instruction, the street
+    included. A first line that is only a postcode or one character names nobody, so it never
+    counts as a match; a line that is not text cannot be shown to be in it."""
+    lines = []
+    for k in _ADDRESS_LINES:
+        v = personalisation.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, str):
+            return "not_in_instruction"
+        if _strip(v):
+            lines.append(_strip(v))
     if not lines:
-        return []
-    if _UK_POSTCODE.fullmatch("".join(lines[-1].split()).upper()):
-        return list(dict.fromkeys([lines[0], lines[-1]]))
-    return lines
+        return "unknown"
+    first = "".join(c for c in lines[0] if c not in _WS)
+    if len(first) <= 1 or _UK_POSTCODE.fullmatch(first.upper()):
+        return "not_in_instruction"
+    return "instruction" if all(_address_line_in(x, instruction) for x in lines) else "not_in_instruction"
 
 
 def _digits(phone: str) -> str:
-    """A phone number as digits, in the national form for a UK number: ``+44 7700 900123``,
-    ``0044 7700 900123`` and ``07700 900123`` are all ``07700900123``."""
-    d = re.sub(r"\D", "", phone)
+    """A phone number as digits 0-9, in the national form for a UK number: ``+44 7700 900123``,
+    ``+44 (0)7700 900123``, ``0044 7700 900123`` and ``07700 900123`` are all ``07700900123``."""
+    d = re.sub(r"[^0-9]", "", phone.replace("(0)", ""))
     if d.startswith("00"):
         d = d[2:]
     if d.startswith("44") and len(d) >= 12:
@@ -164,23 +195,23 @@ def _digits(phone: str) -> str:
 def recipient_origin(kind: str, recipient: Any, instruction: Optional[str]) -> str:
     """``instruction``, ``not_in_instruction`` or ``unknown``: whether *recipient* (an email address,
     a phone number, or a letter's ``personalisation``) appears in *instruction*. *kind* is
-    ``email``, ``sms``, ``letter`` or ``precompiled_letter``."""
-    if not isinstance(instruction, str) or not instruction.strip():
+    ``email``, ``sms``, ``letter`` or ``precompiled_letter``. ASCII only, as the TypeScript SDK's
+    ``recipientOrigin``."""
+    if not isinstance(instruction, str) or not _strip(instruction):
         return "unknown"
-    if kind == "email" and isinstance(recipient, str) and recipient.strip():
-        want = recipient.strip().casefold()
-        found = {e.casefold() for e in _emails_in(instruction)}
+    if kind == "email" and isinstance(recipient, str) and _strip(recipient):
+        want = _lower(_strip(recipient))
+        found = {_lower(e) for e in _emails_in(instruction)}
         return "instruction" if want in found else "not_in_instruction"
     if kind == "sms" and isinstance(recipient, str) and _digits(recipient):
+        # A recipient with anything but phone characters is not a phone number the text can hold.
+        if any(c not in _PHONE_CHARS and c not in _WS for c in recipient):
+            return "not_in_instruction"
         want = _digits(recipient)
         found = {_digits(p) for p in _phones_in(instruction)}
         return "instruction" if want in found else "not_in_instruction"
     if kind == "letter" and isinstance(recipient, dict):
-        needed = _letter_lines_needed(recipient)
-        if not needed:
-            return "unknown"
-        found = all(_address_line_in(line, instruction) for line in needed)
-        return "instruction" if found else "not_in_instruction"
+        return _letter_origin(recipient, instruction)
     return "unknown"
 
 

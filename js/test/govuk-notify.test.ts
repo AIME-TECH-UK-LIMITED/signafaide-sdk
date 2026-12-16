@@ -95,7 +95,7 @@ describe("wrapNotify", () => {
     const { c, sent } = client();
     const notify = wrapNotify(c, {
       agent: "benefits-bot",
-      instruction: () => "Text 07700 900123, and write to A. Applicant at SW1A 2AA.",
+      instruction: () => "Text 07700 900123, and write to A. Applicant, 1 Example Street, SW1A 2AA.",
     });
     await notify.sendSms(TEMPLATE_ID, "+44 7700 900123");
     await notify.sendLetter(TEMPLATE_ID, {
@@ -142,27 +142,22 @@ describe("wrapNotify", () => {
     expect(recipientOrigin("sms", "02079460000", "call 020 7946 0000 please")).toBe("instruction");
     expect(recipientOrigin("sms", "+442079460000", "call 020 7946 0000 please")).toBe("instruction");
     expect(recipientOrigin("sms", "07700900999", "call 020 7946 0000 please")).toBe("not_in_instruction");
-    // A UK letter: its first line and its postcode, both; the postcode alone is not enough.
+    // A letter: every non-empty address line, the street included; a postcode alone is not enough.
     const uk = { address_line_1: "Jo Bloggs", address_line_2: "1 High Street", address_line_3: "SW1A 2AA" };
-    expect(recipientOrigin("letter", uk, "Write to jo bloggs, sw1a2aa.")).toBe("instruction");
+    expect(recipientOrigin("letter", uk, "Write to jo bloggs, 1 high street, sw1a2aa.")).toBe("instruction");
+    expect(recipientOrigin("letter", uk, "Write to Jo Bloggs at SW1A 2AA")).toBe("not_in_instruction");
     expect(recipientOrigin("letter", uk, i)).toBe("not_in_instruction");
-    expect(recipientOrigin("letter", uk, "Write to Jo Bloggs at SW1A 2AB")).toBe("not_in_instruction");
     // A postcode inside a longer run of letters and digits is not that postcode.
     const w1 = { address_line_1: "Jo Bloggs", address_line_3: "W1 1AA" };
     expect(recipientOrigin("letter", w1, "Jo Bloggs ref XW11AAB")).toBe("not_in_instruction");
-    // Abroad: the last line is the country, which many people share; every line must be there.
-    const fr = {
-      address_line_1: "Jo Bloggs",
-      address_line_2: "12 Rue Exemple",
-      address_line_3: "75001 Paris",
-      address_line_4: "France",
-    };
-    expect(recipientOrigin("letter", fr, "Send it to France")).toBe("not_in_instruction");
-    expect(recipientOrigin("letter", fr, "Jo Bloggs in France")).toBe("not_in_instruction");
-    expect(recipientOrigin("letter", fr, "Jo Bloggs, 12 Rue Exemple, 75001 Paris, France")).toBe("instruction");
-    const bfpo = { address_line_1: "Jo Bloggs", address_line_2: "Unit 1", address_line_3: "BFPO 1234" };
-    expect(recipientOrigin("letter", bfpo, "Jo Bloggs BFPO 1234")).toBe("not_in_instruction");
-    expect(recipientOrigin("letter", bfpo, "Jo Bloggs, Unit 1, BFPO 1234")).toBe("instruction");
+    // A first line that is the postcode, or one character, names nobody: never a match.
+    const pc = { address_line_1: "SW1A 2AA", address_line_2: "SW1A 2AA" };
+    expect(recipientOrigin("letter", pc, "SW1A 2AA")).toBe("not_in_instruction");
+    const one = { address_line_1: "A", address_line_2: "SW1A 2AA" };
+    expect(recipientOrigin("letter", one, "A SW1A 2AA")).toBe("not_in_instruction");
+    // SMS: the UK trunk prefix "(0)" after +44 is read; a recipient with letters is no number.
+    expect(recipientOrigin("sms", "07700900123", "Text +44 (0)7700 900123 please")).toBe("instruction");
+    expect(recipientOrigin("sms", "07700900123abc", "Text 07700900123")).toBe("not_in_instruction");
     expect(recipientOrigin("email", "a@example.org", null)).toBe("unknown");
     expect(recipientOrigin("email", "a@example.org", "   ")).toBe("unknown");
     expect(recipientOrigin("letter", { address_line_1: "" }, i)).toBe("unknown");
@@ -209,6 +204,13 @@ describe("wrapNotify", () => {
         .state.chains()
         .filter((ch) => ch.split("/")[2] === "benefits-bot"),
     ).toEqual([]);
+  });
+
+  it("matches spec/notify-recipient-cases.json, as the Python SDK does (ASCII only)", () => {
+    const doc = JSON.parse(fs.readFileSync(path.resolve(TEMPLATES, "../../spec/notify-recipient-cases.json"), "utf8"));
+    expect(doc.cases.length).toBeGreaterThanOrEqual(50);
+    for (const [kind, recipient, instruction, want] of doc.cases)
+      expect(recipientOrigin(kind, recipient, instruction), JSON.stringify([kind, recipient, instruction])).toBe(want);
   });
 
   it("reads a long instruction in linear time (no backtracking)", () => {

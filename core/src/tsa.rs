@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256, Sha384, Sha512};
 pub const MAX_TOKEN_BYTES: usize = 65_536;
 /// The longest certificate chain, the signer's certificate included.
 pub const MAX_CHAIN: usize = 8;
+/// The most certificate signatures a verifier checks for one token's chain (§4.1): 2 × `MAX_CHAIN`.
+pub const MAX_SIGNATURE_CHECKS: usize = 2 * MAX_CHAIN;
 /// `MAX_CLOCK_SKEW` (§2.2): how far `genTime` may be before the anchor's `created`.
 const SKEW_MS: i64 = 300_000;
 
@@ -261,6 +263,16 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// The days of month `m` of year `y` (proleptic Gregorian): a date past them (31 February) is no date.
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        4 | 6 | 9 | 11 => 30,
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
 /// A UTCTime (`YYMMDDHHMMSSZ`) or GeneralizedTime (`YYYYMMDDHHMMSS[.fraction]Z`) as ms since
 /// 1970, the fraction cut to milliseconds. Every character before `Z` or the fraction is an ASCII
 /// digit (no sign, no space, no other script), read byte by byte, as every verifier reads it.
@@ -301,7 +313,7 @@ fn asn1_time(t: Tlv<'_>) -> R<i64> {
         let f = &tail[1..tail.len().min(4)];
         ms = f.iter().fold(0i64, |v, d| v * 10 + i64::from(d - b'0')) * [100, 10, 1][f.len() - 1];
     }
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 59 {
+    if !(1..=12).contains(&mo) || d < 1 || d > days_in_month(y, mo) || h > 23 || mi > 59 || se > 59 {
         return Err(malformed());
     }
     Ok(((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60_000 + se * 1000 + ms)
@@ -441,7 +453,14 @@ fn cert(raw: &[u8]) -> R<Cert<'_>> {
     let mut t = Items::of(tbs);
     t.optional(0xa0)?;
     let serial = t.take(INT, "a certificate serial number")?.body;
-    t.take(SEQ, "a certificate")?;
+    // The signature algorithm outside the signed part is read here, as an algorithm identifier,
+    // and must be the one inside it (RFC 5280 §4.1.1.2): a malformed one breaks the token at
+    // step 1 in every verifier, never later as an algorithm it does not know.
+    let inner_alg = t.take(SEQ, "a certificate signature algorithm")?;
+    alg_id(sig_alg)?;
+    if inner_alg.raw != sig_alg.raw {
+        return Err("the token is malformed: a certificate's two signature algorithms differ".into());
+    }
     let issuer = t.take(SEQ, "a certificate issuer")?.raw;
     let mut validity = Items::of(t.take(SEQ, "a certificate validity")?);
     let nb = validity
@@ -458,7 +477,11 @@ fn cert(raw: &[u8]) -> R<Cert<'_>> {
     let (mut ca, mut eku, mut ski, mut key_cert_sign, mut unknown) = (false, None, None, None, None);
     if let Some(ext) = t.optional(0xa3)? {
         let mut seen: Vec<&[u8]> = Vec::new();
-        for e in Items::of(Items::of(ext).take(SEQ, "certificate extensions")?).all()? {
+        let exts = whole(ext.body)?;
+        if exts.tag != SEQ {
+            return Err("the token is malformed: certificate extensions".into());
+        }
+        for e in Items::of(exts).all()? {
             let mut x = Items::of(e);
             let o = x.take(OID, "a certificate extension")?.body;
             let critical = match x.optional(BOOL)? {
@@ -759,8 +782,15 @@ fn parse_token(der: &[u8]) -> R<Token<'_>> {
             if ess.is_some() {
                 return Err("the token is malformed: two signing certificate attributes".into());
             }
+            // SigningCertificate(V2): certs, then policies (optional), and nothing else; its first
+            // ESSCertID(v2): [hashAlgorithm], certHash, then issuerSerial (optional).
+            if v.tag != SEQ {
+                return Err("the token is malformed: the signing certificate".into());
+            }
             let mut sc = Items::of(*v);
             let mut ids = Items::of(sc.take(SEQ, "the signing certificate")?);
+            sc.optional(SEQ)?;
+            sc.end("the signing certificate")?;
             let mut id = Items::of(ids.take(SEQ, "the signing certificate")?);
             let alg = if o == oid::SIGNING_CERT {
                 HashAlg::Sha1
@@ -769,7 +799,10 @@ fn parse_token(der: &[u8]) -> R<Token<'_>> {
             } else {
                 HashAlg::Sha256
             };
-            ess = Some((alg, id.take(OCTETS, "the signing certificate hash")?.body));
+            let hash = id.take(OCTETS, "the signing certificate hash")?.body;
+            id.optional(SEQ)?;
+            id.end("the signing certificate")?;
+            ess = Some((alg, hash));
         }
     }
     match ctype {
@@ -798,14 +831,14 @@ fn parse_token(der: &[u8]) -> R<Token<'_>> {
     t.take(INT, "the TSTInfo serial number")?;
     let gt = t.take(0x18, "the genTime")?;
     let gen_time = asn1_time(gt).map_err(|e| format!("the token is malformed: {e}"))?;
-    // accuracy and ordering are optional, then the nonce. Read only for the witness (§4.1, getting
-    // it); a verifier does not judge them, so a tail it cannot read is no nonce, never an error.
-    let nonce = (|| -> R<Option<&[u8]>> {
-        t.optional(SEQ)?;
-        t.optional(BOOL)?;
-        Ok(t.optional(INT)?.map(|n| n.body))
-    })()
-    .unwrap_or(None);
+    // Then accuracy, ordering, nonce, tsa ([0]) and extensions ([1]), each optional, in that order,
+    // and nothing after them. The nonce is read for the witness (§4.1, getting it).
+    t.optional(SEQ)?;
+    t.optional(BOOL)?;
+    let nonce = t.optional(INT)?.map(|n| n.body);
+    t.optional(0xa0)?;
+    t.optional(0xa1)?;
+    t.end("the TSTInfo")?;
     Ok(Token {
         certs,
         econtent: econtent.body,
@@ -868,7 +901,14 @@ pub fn read_certificates(data: &[u8]) -> R<Vec<Vec<u8>>> {
 
 /// Verify an anchor's `tsa` (§4.1): `anchor_hash` and `created` (ms) are the anchor's, `roots`
 /// the auditor's trust anchors (`--tsa-roots`), `None` when none were given.
+/// The longest standard base64 of a token of `MAX_TOKEN_BYTES`: a longer `tsa` is refused before
+/// it is decoded.
+pub const MAX_TOKEN_BASE64: usize = MAX_TOKEN_BYTES.div_ceil(3) * 4;
+
 pub fn verify_token(b64: &str, anchor_hash: &[u8; 32], created_ms: i64, roots: Option<&[Vec<u8>]>) -> TsaResult {
+    if b64.len() > MAX_TOKEN_BASE64 {
+        return TsaResult::Failed(format!("the token is longer than {MAX_TOKEN_BYTES} bytes"));
+    }
     let Ok(der) = STANDARD.decode(b64) else {
         return TsaResult::Failed("tsa is not standard base64".into());
     };
@@ -972,6 +1012,9 @@ fn check(
     }
     let mut chain: Vec<&Cert<'_>> = vec![signer];
     let mut unsupported = None;
+    // A hostile token can hold many would-be issuers with costly keys: at most `MAX_SIGNATURE_CHECKS`
+    // certificate signatures are checked, each (certificate, issuer) pair once.
+    let mut checked: Vec<(&[u8], &[u8], R<bool>)> = Vec::new();
     'walk: while chain.len() <= MAX_CHAIN {
         let cur = *chain.last().unwrap();
         if roots.iter().any(|r| r.as_slice() == cur.raw) {
@@ -996,7 +1039,20 @@ fn check(
                 unsupported = Some(why);
                 continue;
             }
-            match issued_by(cur, cand) {
+            let got = match checked.iter().find(|c| c.0 == cur.raw && c.1 == cand.raw) {
+                Some(c) => c.2.clone(),
+                None => {
+                    if checked.len() >= MAX_SIGNATURE_CHECKS {
+                        return Ok(TsaResult::NotChecked(format!(
+                            "the chain needs more than {MAX_SIGNATURE_CHECKS} certificate signatures checked"
+                        )));
+                    }
+                    let r = issued_by(cur, cand);
+                    checked.push((cur.raw, cand.raw, r.clone()));
+                    r
+                }
+            };
+            match got {
                 Ok(true) => {
                     chain.push(cand);
                     continue 'walk;
@@ -1437,6 +1493,16 @@ mod tests {
     }
 
     #[test]
+    fn a_base64_too_long_for_a_token_is_refused_before_decoding() {
+        let long = "A".repeat(MAX_TOKEN_BASE64 + 4);
+        assert_eq!(MAX_TOKEN_BASE64, 87_384);
+        assert_eq!(
+            verify_token(&long, &anchor(), created(), None),
+            TsaResult::Failed(format!("the token is longer than {MAX_TOKEN_BYTES} bytes"))
+        );
+    }
+
+    #[test]
     fn rsa_key_limits() {
         assert_eq!(
             (rsa_bits(&[]), rsa_bits(&[0]), rsa_bits(&[0, 0]), rsa_bits(&[1, 0])),
@@ -1487,6 +1553,13 @@ mod tests {
         assert!(time(0x18, b"-2020101000000Z").is_err());
         assert!(time(0x17, b"+61213000000Z").is_err());
         assert!(time(0x17, b" 61213000000Z").is_err());
+        // A day past the end of its month is no date; 29 February only in a leap year.
+        assert!(time(0x18, b"20260231000000Z").is_err());
+        assert!(time(0x18, b"20250229000000Z").is_err());
+        assert!(time(0x18, b"21000229000000Z").is_err());
+        assert!(time(0x18, b"20000229000000Z").is_ok());
+        assert!(time(0x17, b"240229000000Z").is_ok());
+        assert!(time(0x17, b"260431000000Z").is_err());
         // Year 0 of a GeneralizedTime is year 0 (proleptic Gregorian), in every verifier.
         assert_eq!(time(0x18, b"00000101000000Z"), Ok(-62_167_219_200_000));
         assert_eq!(time(0x18, b"00991231235959.9Z"), Ok(-59_011_459_200_100));

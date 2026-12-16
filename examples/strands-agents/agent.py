@@ -37,9 +37,21 @@ class ScriptedModel(Model):
     def get_config(self):
         return {}
 
-    async def structured_output(self, *args, **kwargs):
-        raise NotImplementedError
-        yield  # an async generator, as the interface asks
+    async def structured_output(self, output_model, prompt, system_prompt=None, **kwargs):
+        """The scripted answer as `output_model`: each text field holds the conversation's last
+        text, each number the last amount in it, each flag False (Agent.structured_output)."""
+        words = " ".join(str(b.get("text", "")) for m in prompt for b in m.get("content", []))
+        amount = re.findall(r"\d+(?:\.\d+)?", words)
+        values = {}
+        for name, field in output_model.model_fields.items():
+            kind = field.annotation
+            if kind in (int, float):
+                values[name] = kind(float(amount[-1])) if amount else kind(0)
+            elif kind is bool:
+                values[name] = False
+            else:
+                values[name] = words.strip()
+        yield {"output": output_model.model_validate(values)}
 
     async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
         yield {"messageStart": {"role": "assistant"}}

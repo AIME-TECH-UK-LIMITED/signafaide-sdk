@@ -20,7 +20,12 @@ from .crypto import b64_standard_decode
 MAX_TOKEN_BYTES = 65_536
 #: The longest certificate chain, the signer's certificate included.
 MAX_CHAIN = 8
+#: The most certificate signatures a verifier checks for one token's chain (§4.1): 2 × MAX_CHAIN.
+MAX_SIGNATURE_CHECKS = 2 * MAX_CHAIN
 _SKEW_MS = 300_000
+#: The longest standard base64 of a token of MAX_TOKEN_BYTES: a longer ``tsa`` is refused before it
+#: is decoded.
+MAX_TOKEN_BASE64 = -(-MAX_TOKEN_BYTES // 3) * 4
 
 SEQ, SET, OID, INT, OCTETS, BITS, NULL, BOOL = 0x30, 0x31, 0x06, 0x02, 0x04, 0x03, 0x05, 0x01
 
@@ -213,6 +218,15 @@ def _civil_from_days(z: int) -> Tuple[int, int, int]:
     return yoe + era * 400 + (1 if m <= 2 else 0), m, d
 
 
+def _days_in_month(y: int, m: int) -> int:
+    """The days of month *m* of year *y* (proleptic Gregorian): a date past them is no date."""
+    if m in (4, 6, 9, 11):
+        return 30
+    if m == 2:
+        return 29 if y % 4 == 0 and (y % 100 != 0 or y % 400 == 0) else 28
+    return 31
+
+
 def _asn1_time(t: Tlv) -> int:
     try:
         s = t.body.decode("ascii")
@@ -234,7 +248,7 @@ def _asn1_time(t: Tlv) -> int:
         if t.tag != 0x18 or not re.fullmatch(r"\.[0-9]+", tail):
             raise TsaError("the token is malformed: a malformed time")
         ms = int(tail[1:4].ljust(3, "0"))
-    if not (1 <= mo <= 12 and 1 <= d <= 31 and h <= 23 and mi <= 59 and se <= 59):
+    if not (1 <= mo <= 12 and 1 <= d <= _days_in_month(y, mo) and h <= 23 and mi <= 59 and se <= 59):
         raise TsaError("the token is malformed: a malformed time")
     # Not calendar.timegm: it refuses year 0, which a GeneralizedTime can hold (§4.1).
     return ((_days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60_000 + se * 1000 + ms
@@ -301,7 +315,13 @@ def _cert(raw: bytes) -> Cert:
     t = _Items(tbs)
     t.optional(0xA0)
     c.serial = _unsigned(t.take(INT, "a certificate serial number").body)
-    t.take(SEQ, "a certificate")
+    # The signature algorithm outside the signed part is read here, as an algorithm identifier,
+    # and must be the one inside it (RFC 5280 §4.1.1.2): a malformed one breaks the token at step 1
+    # in every verifier.
+    inner_alg = t.take(SEQ, "a certificate signature algorithm")
+    _alg_id(c.sig_alg)
+    if inner_alg.raw != c.sig_alg.raw:
+        raise TsaError("the token is malformed: a certificate's two signature algorithms differ")
     c.issuer = t.take(SEQ, "a certificate issuer").raw
     validity = _Items(t.take(SEQ, "a certificate validity"))
     nb, na = validity.next(), validity.next()
@@ -316,7 +336,10 @@ def _cert(raw: bytes) -> Cert:
     ext = t.optional(0xA3)
     if ext is not None:
         seen: List[bytes] = []
-        for e in _Items(_Items(ext).take(SEQ, "certificate extensions")).all():
+        exts = _whole(ext.body)
+        if exts.tag != SEQ:
+            raise TsaError("the token is malformed: certificate extensions")
+        for e in _Items(exts).all():
             x = _Items(e)
             o = x.take(OID, "a certificate extension").body
             b = x.optional(BOOL)
@@ -514,8 +537,14 @@ def _parse_token(der: bytes) -> dict:
         elif o in (SIGNING_CERT, SIGNING_CERT_V2):
             if ess is not None:
                 raise TsaError("the token is malformed: two signing certificate attributes")
+            # SigningCertificate(V2): certs, then policies (optional), and nothing else; its first
+            # ESSCertID(v2): [hashAlgorithm], certHash, then issuerSerial (optional).
+            if v.tag != SEQ:
+                raise TsaError("the token is malformed: the signing certificate")
             sc = _Items(v)
             ids = _Items(sc.take(SEQ, "the signing certificate"))
+            sc.optional(SEQ)
+            sc.end("the signing certificate")
             one = _Items(ids.take(SEQ, "the signing certificate"))
             if o == SIGNING_CERT:
                 alg = "sha1"
@@ -525,7 +554,10 @@ def _parse_token(der: bytes) -> dict:
                     raise TsaError("the token is malformed: the signing certificate hash algorithm")
             else:
                 alg = "sha256"
-            ess = (alg, one.take(OCTETS, "the signing certificate hash").body)
+            ess_hash = one.take(OCTETS, "the signing certificate hash").body
+            one.optional(SEQ)
+            one.end("the signing certificate")
+            ess = (alg, ess_hash)
     if ctype is None or ctype.tag != OID or ctype.body != TST_INFO:
         raise TsaError("the token is malformed: its content-type attribute")
     if md is None or md.tag != OCTETS:
@@ -545,6 +577,14 @@ def _parse_token(der: bytes) -> dict:
     mi.end("the message imprint")
     t.take(INT, "the TSTInfo serial number")
     gen_time = _asn1_time(t.take(0x18, "the genTime"))
+    # Then accuracy, ordering, nonce, tsa ([0]) and extensions ([1]), each optional, in that order,
+    # and nothing after them.
+    t.optional(SEQ)
+    t.optional(BOOL)
+    t.optional(INT)
+    t.optional(0xA0)
+    t.optional(0xA1)
+    t.end("the TSTInfo")
     return {
         "certs": certs,
         "econtent": econtent.body,
@@ -620,6 +660,8 @@ def verify_token(token_b64: str, anchor_hash: bytes, created_ms: int, roots: Opt
     """Verify an anchor's ``tsa`` (§4.1): ``("verified", time_ms, time, tsa)``,
     ``("not_checked", why)`` or ``("failed", why)``. *roots* are the auditor's trust anchors
     (``--tsa-roots``), None when none were given."""
+    if isinstance(token_b64, str) and len(token_b64) > MAX_TOKEN_BASE64:
+        return ("failed", f"the token is longer than {MAX_TOKEN_BYTES} bytes")
     der = _b64(token_b64)
     if der is None:
         return ("failed", "tsa is not standard base64")
@@ -687,6 +729,9 @@ def _check(der: bytes, anchor_hash: bytes, created_ms: int, roots: Optional[Sequ
         return ("not_checked", why)
     chain = [signer]
     unsupported = None
+    # A hostile token can hold many would-be issuers with costly keys: at most MAX_SIGNATURE_CHECKS
+    # certificate signatures are checked, each (certificate, issuer) pair once.
+    checked: dict = {}
     while len(chain) <= MAX_CHAIN:
         cur = chain[-1]
         if any(r == cur.raw for r in roots):
@@ -707,12 +752,23 @@ def _check(der: bytes, anchor_hash: bytes, created_ms: int, roots: Optional[Sequ
             if why:
                 unsupported = why
                 continue
-            try:
-                if _issued_by(cur, cand):
-                    nxt = cand
-                    break
-            except Unsupported as e:
-                unsupported = str(e)
+            pair = (cur.raw, cand.raw)
+            if pair not in checked:
+                if len(checked) >= MAX_SIGNATURE_CHECKS:
+                    return (
+                        "not_checked",
+                        f"the chain needs more than {MAX_SIGNATURE_CHECKS} certificate signatures checked",
+                    )
+                try:
+                    checked[pair] = (_issued_by(cur, cand), None)
+                except Unsupported as e:
+                    checked[pair] = (False, str(e))
+            ok, why = checked[pair]
+            if why is not None:
+                unsupported = why
+            elif ok:
+                nxt = cand
+                break
         if nxt is None:
             break
         chain.append(nxt)
