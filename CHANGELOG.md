@@ -4,9 +4,9 @@ Notable changes to the signafAIde SDK: the TypeScript and Python packages, the M
 Every release shares one version number and is a git tag; changes to the spec (`spec/SPEC.md`) are noted with the release that made them.
 Records and packs written by a version verify with that version and later ones, unless an entry says otherwise.
 
-## Unreleased
+## v0.8.0 (2026-12-17)
 
-Public-sector frameworks, and spec 1.4: an RFC 3161 time-stamp token beside OpenTimestamps. Records and packs written by 0.7.0 verify unchanged; a pack whose anchors hold a token (`tsa`) needs a verifier of this release.
+Public-sector frameworks, and spec 1.4: an RFC 3161 time-stamp token beside OpenTimestamps. Records and packs written by 0.7.0 verify unchanged; a pack whose anchors hold a token (`tsa`) needs a verifier of 0.8.0 or later.
 
 - GOV.UK Notify (Python `signafaide.govuk_notify.wrap_notify`, TypeScript `wrapNotify`): records the four sends of the Notify client under `notify_send_email`, `notify_send_sms`, `notify_send_letter` and `notify_send_precompiled_letter`, with `recipient_origin` (whether the recipient appears in the user's instruction; signafAIde has no data-origin tracking, so the origin is a field a rule reads) and Notify's `notification_id` in the outcome. `templates/govuk-notify` holds a local rule that blocks a recipient not in the instruction and a witness rule that holds a bulk send for a person. The TypeScript wrapper's records hold the response's `data`, never the signed request: the TypeScript `Spec.call` gains the output picker the Python one has.
 - Microsoft Agent Framework (Python): `signafaide.agent_framework.SignafaideMiddleware`, a function middleware that records, checks and protects every function call, MCP tools included. Agent Framework's own `execute_tool` spans are recorded by the span processor too, once per call with the middleware.
@@ -26,7 +26,7 @@ Public-sector frameworks, and spec 1.4: an RFC 3161 time-stamp token beside Open
 - The Claude Code plugin (0.7.2) no longer points the user to the local MCP server (`signafaide agent setup`) for explaining one record's ruling: the Claude directory refuses a plugin whose text adds an MCP server it does not declare. `signafaide status`, `verify` and `check` still show the rules and rulings.
 - The Claude Code plugin (0.7.1) is the skill only: it no longer includes the hosted MCP server, so installing it connects Claude to nothing. The hosted MCP server (`https://api.signafaide.co.uk/mcp`) is unchanged and can still be added by hand; the local MCP server from `signafaide agent setup` is unchanged.
 - TypeScript verifier: an agent-keys document or pack whose `format` is not a string (for example an object with a broken `toString`) is refused with its usual message instead of crashing with a TypeError. Found by the new fuzz test.
-- The GitHub Action's default version is 0.7.0 (it said 0.6.0 in this repository's copy; the published action v0.7.0 was already right), and the release check now covers it.
+- This repository's copy of the GitHub Action said 0.6.0 as its default version while the published action v0.7.0 already ran 0.7.0; its default now follows the release (0.8.0 here, used from the next action release), and the release check covers it.
 
 ## v0.7.0 (2026-12-04)
 
