@@ -6,12 +6,17 @@ license = "Apache-2.0"
 description = "signafAIde protocol v1: canonical JSON, hashes, signatures, Merkle proofs, records and the verification-pack verifier"
 
 [features]
-default = ["drand", "tsa"]
+default = ["drand", "tsa", "vectors"]
 # BLS verification of drand quicknet rounds (pure Rust, builds for wasm32).
 drand = ["dep:drand-verify"]
 # RFC 3161 time-stamp tokens (spec 1.4 §4.1): RSA and ECDSA (P-256, P-384) signature checks. RustCrypto,
 # pure Rust, builds for wasm32. Without it a token is reported not checked, never verified.
 tsa = ["dep:rsa", "dep:p256", "dep:p384"]
+# The spec test vectors (`vectors`, the gen-vectors binary, tests/vectors.rs). They embed the
+# test TSA's files from `../spec/tsa`, which sit outside this crate, so a build from a package
+# that holds only `core/` (the verifier's sdist) must leave this off. The vectors are made with
+# both checks, so it turns them on.
+vectors = ["drand", "tsa"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -36,6 +41,12 @@ p384 = { version = "0.14", optional = true, default-features = false, features =
 [[bin]]
 name = "gen-vectors"
 path = "src/bin/gen_vectors.rs"
+required-features = ["vectors"]
+
+[[test]]
+name = "vectors"
+path = "tests/vectors.rs"
+required-features = ["vectors"]
 
 [profile.dev]
 debug = 0

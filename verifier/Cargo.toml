@@ -20,7 +20,8 @@ wasm = ["dep:wasm-bindgen"]
 test-keys-url = ["cli"]
 
 [dependencies]
-signafaide-core = { path = "../core" }
+# Without the core's `vectors` (test vectors only): they read `spec/tsa`, which the sdist does not hold.
+signafaide-core = { path = "../core", default-features = false, features = ["drand", "tsa"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 ureq = { version = "3", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
