@@ -19,6 +19,9 @@ pub mod ots;
 pub mod sign;
 pub mod time;
 pub mod tsa;
+/// The spec test vectors. Feature `vectors` (default): it embeds files from `spec/tsa`, outside
+/// this crate, so the verifier leaves it off and builds from a package without them.
+#[cfg(any(test, feature = "vectors"))]
 pub mod vectors;
 pub mod verify;
 
