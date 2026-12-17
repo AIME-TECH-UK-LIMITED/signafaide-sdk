@@ -2909,6 +2909,7 @@ pub fn checks_pack(tamper: PackTamper) -> Value {
         ots: String::new(),
         status: AnchorStatus::Pending,
         bitcoin_block: None,
+        tsa: None,
     };
     let ah = anchor.hash().unwrap();
     anchor.ots = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, super::pending_ots(&ah));

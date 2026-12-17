@@ -1,0 +1,42 @@
+{
+  "format": "signafaide-checks/2",
+  "checks": {
+    "secret": true,
+    "address": true,
+    "changed_tool": true,
+    "fingerprint": true,
+    "hidden_instruction": true
+  },
+  "tools": {
+    "refund_order": {
+      "protect": true,
+      "mode": "enforce"
+    }
+  },
+  "addresses": {
+    "hosts": [],
+    "cidrs": [],
+    "resolve": false
+  },
+  "rules": {
+    "default": "allow",
+    "rules": [
+      {
+        "id": "refund_order-amount",
+        "about": "refund_order: amount above 500.",
+        "action": "block",
+        "tools": [
+          "refund_order"
+        ],
+        "agents": null,
+        "when": [
+          {
+            "field": "/amount",
+            "op": "gt",
+            "value": 500
+          }
+        ]
+      }
+    ]
+  }
+}

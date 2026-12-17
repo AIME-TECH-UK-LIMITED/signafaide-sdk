@@ -1,7 +1,7 @@
 name: Fuzz
 
 # Coverage-guided fuzzing (cargo-fuzz, libFuzzer) of the verifier's parsing: evidence packs, keys
-# documents, receipts and tool definitions (core/fuzz). Seeded from the spec vectors; each target
+# documents, receipts, tool definitions and RFC 3161 tokens (core/fuzz). Seeded from the spec vectors; each target
 # runs one minute, so the job stays a few minutes. A crash, timeout or out-of-memory fails the job
 # and its input is kept as an artifact.
 
@@ -41,7 +41,7 @@ jobs:
       - name: Run each target for 60 seconds
         working-directory: core/fuzz
         run: |
-          for target in pack keys receipt tool_definition; do
+          for target in pack keys receipt tool_definition tsa; do
             echo "::group::$target"
             cargo fuzz run "$target" --sanitizer none -O "corpus/$target" -- \
               -max_total_time=60 -rss_limit_mb=2048 -timeout=10

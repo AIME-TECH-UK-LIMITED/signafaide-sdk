@@ -241,6 +241,7 @@ def options(case, v, **kw):
         "by_service": case.get("by_service", False),
         "service_keys_plain_http": case.get("service_keys_plain_http", False),
         "trust_embedded_keys": case.get("trust_embedded_keys", False),
+        "tsa_roots": [base64.b64decode(c) for c in case["tsa_roots"]] if "tsa_roots" in case else None,
     }
     o.update(kw)
     if case.get("trust_embedded_keys"):
@@ -411,7 +412,7 @@ def test_pack_without_bls_says_not_checked(v):
 
 
 def test_tampered_packs(v, bls):
-    assert len(v["tampered"]) == 89
+    assert len(v["tampered"]) == 105
     for case in v["tampered"]:
         keys, o = options(case, v, drand=bls)
         r = verify_pack(case["pack"], keys, **o)

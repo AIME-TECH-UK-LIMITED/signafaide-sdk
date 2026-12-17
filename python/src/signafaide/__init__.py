@@ -239,6 +239,7 @@ def verify(
     offline: bool = False,
     content: Union[str, Path, None] = None,
     fail_on_pending_send: bool = False,
+    tsa_roots: Union[str, Path, bytes, None] = None,
 ) -> Report:
     """Run the §7 verifier on a pack (path or dict) or, with no pack, on the
     local ``.signafaide`` state. ``print(report)`` shows one line per check and
@@ -257,8 +258,21 @@ def verify(
     For local state, a chain that cannot ship (refused by the witness, or wedged here) makes
     the result BLOCKED, which always fails; ``fail_on_pending_send`` also fails while records
     wait to be co-signed (for CI).
+
+    ``tsa_roots`` (spec 1.4) is a file (or its bytes) of PEM or DER certificates: the trust anchors
+    of the RFC 3161 tokens on a pack's anchors. There is no default: without it a token is not
+    checked, never verified.
     """
     rec = runtime.get()
+    roots = None
+    if tsa_roots is not None:
+        from .tsa import read_certificates
+
+        data = tsa_roots if isinstance(tsa_roots, bytes) else Path(tsa_roots).read_bytes()
+        try:
+            roots = read_certificates(data)
+        except ValueError as e:
+            raise ValueError(f"--tsa-roots {tsa_roots if not isinstance(tsa_roots, bytes) else ''}: {e}") from None
     notes = []
     service_keys = None
     revoked: list = []
@@ -366,6 +380,7 @@ def verify(
             agent_keys_plain_http=plain_http(agent_keys),
             # The release's pinned revocations always apply, --trust-embedded-keys too (spec §7).
             revoked_service_keys=revoked + [x for x in pinned_revoked() if x not in revoked],
+            tsa_roots=roots,
         )
         if independent_agents is None and not trust_embedded_agent_keys:
             notes.append(

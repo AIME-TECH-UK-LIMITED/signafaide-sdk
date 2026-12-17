@@ -7,7 +7,15 @@ import * as path from "node:path";
 import guidance from "../../spec/guidance.json" with { type: "json" };
 
 export const LANGUAGES = ["python", "typescript", "javascript"] as const;
-export const FRAMEWORKS = ["plain", "langchain", "openai-agents", "vercel-ai"] as const;
+export const FRAMEWORKS = [
+  "plain",
+  "langchain",
+  "openai-agents",
+  "vercel-ai",
+  "agent-framework",
+  "strands",
+  "bedrock-agents",
+] as const;
 export type Language = (typeof LANGUAGES)[number];
 export type Framework = (typeof FRAMEWORKS)[number];
 
@@ -84,6 +92,8 @@ export function detectProject(root: string): Project {
     installed = py !== null && /(^|["'\s,[])signafaide([<>=~!\s,"'\][;]|$)/m.test(py);
     if (/langchain|langgraph/.test(py ?? "")) framework = "langchain";
     else if (/openai-agents/.test(py ?? "")) framework = "openai-agents";
+    else if (/agent-framework/.test(py ?? "")) framework = "agent-framework";
+    else if (/strands-agents/.test(py ?? "")) framework = "strands";
     [install, verify] = pythonInstall(root, py);
   } else if (pkg) {
     installed = "signafaide" in deps;

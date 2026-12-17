@@ -18,6 +18,7 @@ pub mod model;
 pub mod ots;
 pub mod sign;
 pub mod time;
+pub mod tsa;
 pub mod vectors;
 pub mod verify;
 

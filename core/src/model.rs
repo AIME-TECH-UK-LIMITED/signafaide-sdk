@@ -346,9 +346,22 @@ pub struct Anchor {
     pub status: AnchorStatus,
     #[serde(deserialize_with = "required")]
     pub bitcoin_block: Option<u64>,
+    /// Spec 1.4 (§4.1): an RFC 3161 time-stamp token over `anchor_hash`, standard base64 of its DER.
+    /// Not part of `anchor_hash`; absent (never null) when the witness has no TSA.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_string"
+    )]
+    pub tsa: Option<String>,
 }
 
-/// The signed part of an anchor: everything except `ots`, `status` and `bitcoin_block`.
+/// An optional field that, when present, is a string (null is not allowed).
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+/// The signed part of an anchor: everything except `ots`, `status`, `bitcoin_block` and `tsa`.
 #[derive(Serialize, Clone, Debug)]
 pub struct AnchorCore<'a> {
     pub v: u8,

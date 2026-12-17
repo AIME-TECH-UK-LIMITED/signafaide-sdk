@@ -246,6 +246,12 @@ async function main() {
     if (c.agent_keys !== null) args.push("--agent-keys", write("agent-keys", c.agent_keys ?? v.agent_keys_document));
     if (c.trust_embedded_agent_keys) args.push("--trust-embedded-agent-keys");
     if (c.head) args.push("--head", write("head", c.head));
+    // Spec 1.4: the RFC 3161 trust anchors, as DER certificates one after another.
+    if (c.tsa_roots) {
+      const f = path.join(dir, `tsa-roots-${n}.der`);
+      fs.writeFileSync(f, Buffer.concat(c.tsa_roots.map((r) => Buffer.from(r, "base64"))));
+      args.push("--tsa-roots", f);
+    }
     // The release's pinned revoked ids: only the tests' builds read another pinned file
     // (SIGNAFAIDE_VERIFY_KEYS_URL_PINNED), so these cases run through them alone.
     const pinnedEnv = c.revoked
@@ -324,11 +330,14 @@ async function main() {
     const last = unmark(text.stdout.trimEnd().split("\n").at(-1));
     if (last !== e.result_line) out.push(`result line "${last}", want "${e.result_line}"`);
     if (unmark(json.result_line) !== e.result_line) out.push(`--json result_line "${json.result_line}"`);
-    // The vectors write a confirmed public timestamp as its value (confirmed@<block>), else the status.
+    // The vectors write a confirmed public timestamp as its value (confirmed@<block>, or spec 1.4's
+    // rfc3161@<genTime>), else the status.
     const got = Object.fromEntries(
       (json.checks ?? []).map((c) => [
         c.id,
-        c.status === "pass" && c.value?.startsWith("confirmed@") ? c.value : c.status,
+        c.status === "pass" && (c.value?.startsWith("confirmed@") || c.value?.startsWith("rfc3161@"))
+          ? c.value
+          : c.status,
       ]),
     );
     if (!isDeepStrictEqual(got, e.checks)) out.push(`checks ${JSON.stringify(got)}, want ${JSON.stringify(e.checks)}`);

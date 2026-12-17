@@ -150,10 +150,13 @@ export function blockAttestations(data: Uint8Array): [number, string][] {
   });
 }
 
-/** Decode standard base64 with padding (the `ots` field, §4). */
+/** Decode standard base64 with padding, canonical only (the `ots` field, §4, and `tsa`, §4.1). */
 export function base64Decode(s: string): Uint8Array {
   if (typeof s !== "string" || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(s))
     throw new Error("ots is not standard base64");
   const bin = atob(s);
+  // Canonical only: bits past the end must be zero (atob ignores them; the Rust core does not), so
+  // each byte string has exactly one spelling.
+  if (btoa(bin) !== s) throw new Error("ots is not standard base64");
   return Uint8Array.from(bin, (c) => c.charCodeAt(0));
 }

@@ -262,6 +262,28 @@ class BillingTools:
     assert re.search(r"frobnicate\s+not classified\s+record", text), text
 
 
+def test_agent_framework_and_strands_tools_are_named_by_their_import(flow):
+    """A bare ``@tool`` is Microsoft Agent Framework's or Strands Agents' when the file imports it
+    from there, and LangChain's otherwise."""
+    project, _ = flow
+    (project / "src" / "tools.py").unlink()
+    (project / "src" / "casework.py").write_text(
+        "from agent_framework import tool\n\n\n@tool\ndef issue_payment(case_id: str, amount: float) -> str:\n"
+        '    """Pay an award."""\n    return case_id\n'
+    )
+    (project / "src" / "aws_agent.py").write_text(
+        "from strands import tool as strands_tool\nimport strands\n\n\n@strands_tool\n"
+        "def delete_record(record_id: str) -> str:\n    return record_id\n\n\n@strands.tool\n"
+        "def send_letter(address: str) -> str:\n    return address\n"
+    )
+    got = {t.name: (t.kind, t.framework) for t in find_tools(project).tools}
+    assert got == {
+        "issue_payment": ("pays", "Microsoft Agent Framework"),
+        "delete_record": ("deletes", "Strands Agents"),
+        "send_letter": ("sends", "Strands Agents"),
+    }
+
+
 # --- protected calls always ask the witness, retries --------------------------
 
 

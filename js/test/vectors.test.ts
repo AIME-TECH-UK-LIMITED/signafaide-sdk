@@ -86,6 +86,7 @@ function inputs(c: any, extra: PackOptions = {}): [any[] | null, PackOptions] {
       byService: !!c.by_service,
       serviceKeysPlainHttp: !!c.service_keys_plain_http,
       trustEmbeddedKeys: !!c.trust_embedded_keys,
+      tsaRoots: c.tsa_roots ? c.tsa_roots.map((r: string) => new Uint8Array(Buffer.from(r, "base64"))) : null,
       ...extra,
     },
   ];
@@ -390,7 +391,7 @@ describe.skipIf(!v)("spec/vectors.json", () => {
   });
 
   it("tampered packs fail at the expected check", () => {
-    expect(v.tampered.length).toBe(89);
+    expect(v.tampered.length).toBe(105);
     for (const c of v.tampered) {
       const r = verifyPack(c.pack, ...inputs(c, { drand }));
       expect(r.firstFailed(), c.tamper).toBe(c.first_failed);

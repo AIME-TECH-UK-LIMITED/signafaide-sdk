@@ -86,6 +86,17 @@ def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
+def b64_standard_decode(s: Any) -> bytes:
+    """Standard base64 with padding, canonical only: bits past the end must be zero, so each byte
+    string has exactly one spelling (as the Rust core reads ``ots`` and ``tsa``)."""
+    if not isinstance(s, str):
+        raise ValueError("not standard base64")
+    out = base64.b64decode(s, validate=True)
+    if base64.b64encode(out).decode("ascii") != s:
+        raise ValueError("not standard base64")
+    return out
+
+
 def b64url_decode(s: str) -> bytes:
     """base64url without padding, canonical only: unused trailing bits must be zero, so each byte
     string has exactly one spelling (as the Rust core reads it)."""

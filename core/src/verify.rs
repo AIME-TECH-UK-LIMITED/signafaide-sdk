@@ -9,6 +9,7 @@ use crate::merkle::verify_path;
 use crate::model::*;
 use crate::ots::{DetachedFile, OtsStatus};
 use crate::sign::{self, Domain, SigKind};
+use crate::tsa::TsaResult;
 use crate::{plural, time, Error, Hash, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -485,6 +486,9 @@ pub struct Options {
     /// The service checks a pack it built with its own key registry (`service_keys`, and the agent
     /// keys inside the pack): never independent, and the result line says so.
     pub by_service: bool,
+    /// Spec 1.4 (§4.1): the auditor's trust anchors for RFC 3161 tokens (`--tsa-roots`), DER
+    /// certificates; `None` when none were given (a token is then never verified).
+    pub tsa_roots: Option<Vec<Vec<u8>>>,
 }
 
 #[derive(Default)]
@@ -1439,7 +1443,12 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         .collect();
     let mut anchored: BTreeSet<Hash> = BTreeSet::new();
     let mut anchors: BTreeMap<u64, (Hash, Anchor)> = BTreeMap::new();
+    // The proofs of the anchors, apart from those a verified RFC 3161 token fixes while their
+    // proof is not confirmed (`fixed`).
     let mut proofs: Vec<Ots> = Vec::new();
+    let mut fixed: Vec<Ots> = Vec::new();
+    let mut latest_token: Option<(i64, String, String)> = None;
+    let mut tsa_notes: Vec<String> = Vec::new();
     for (i, raw) in pack.anchors.iter().enumerate() {
         acc[9].checked += 1;
         let pa: PackAnchor = match from_value::<PackAnchor>(raw).and_then(|a| time::parse(&a.anchor.created).map(|_| a))
@@ -1492,7 +1501,28 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
         }
 
         acc[10].checked += 1;
+        // Spec 1.4 (§4.1): an RFC 3161 token beside the proof. A verified one fixes the anchor.
+        let token = a
+            .tsa
+            .as_deref()
+            .map(|t| crate::tsa::verify_token(t, &ah.0, created, opts.tsa_roots.as_deref()));
+        match &token {
+            Some(TsaResult::Failed(e)) => acc[10].fail(&item, format!("RFC 3161 token: {e}")),
+            Some(TsaResult::NotChecked(why)) => {
+                tsa_notes.push(format!("RFC 3161 token of anchor {} not checked: {why}", a.seq))
+            }
+            Some(TsaResult::Verified { time_ms, time, tsa }) => {
+                if latest_token.as_ref().is_none_or(|(t, _, _)| time_ms > t) {
+                    latest_token = Some((*time_ms, time.clone(), tsa.clone()));
+                }
+            }
+            None => {}
+        }
+        let by_token = matches!(token, Some(TsaResult::Verified { .. }));
         match ots_check(a, &ah, &opts.bitcoin) {
+            // Only an anchor its token fixes and its proof does not confirm is counted apart: a
+            // confirmed proof is reported with the others, token or not.
+            Ok(o) if by_token && !matches!(o, Ots::Confirmed(_)) => fixed.push(o),
             Ok(o) => proofs.push(o),
             Err(e) => acc[10].fail(&item, e),
         }
@@ -1537,52 +1567,19 @@ pub fn verify_pack(pack_json: &Value, opts: &Options) -> Result<Report> {
             .notes
             .push(format!("{} not yet anchored", plural(young, "batch", "batches")));
     }
-    let unchecked: Vec<(u64, &str)> = proofs
-        .iter()
-        .filter_map(|o| {
-            if let Ots::Unchecked(h, why) = o {
-                Some((*h, why.as_str()))
-            } else {
-                None
-            }
-        })
-        .collect();
-    if proofs.is_empty() {
-        // No proof yet because the batches wait for their anchor: pending, not unchecked.
-        if acc[9].pending && !acc[9].not_checked {
-            acc[10].pending = true;
-            acc[10].notes.push("waiting for the anchor".into());
-        } else {
-            acc[10].not_checked = true;
-        }
-    } else if !unchecked.is_empty() {
-        acc[10].not_checked = true;
-        let blocks: Vec<String> = unchecked.iter().map(|(h, _)| h.to_string()).collect();
+    // Spec 1.4: every anchor fixed, at least one only by its RFC 3161 token.
+    if !fixed.is_empty() && proofs.iter().all(|o| matches!(o, Ots::Confirmed(_))) {
+        let (_, time, tsa) = latest_token.clone().unwrap_or_default();
+        acc[10].value = Some(format!("rfc3161@{time}"));
         acc[10].notes.push(format!(
-            "public timestamp not checked ({}); claims block {}",
-            unchecked[0].1,
-            blocks.join(", ")
-        ));
-    } else if proofs.iter().all(|o| matches!(o, Ots::Confirmed(_))) {
-        let h = proofs
-            .iter()
-            .filter_map(|o| if let Ots::Confirmed(h) = o { Some(*h) } else { None })
-            .max()
-            .unwrap();
-        acc[10].value = Some(format!("confirmed@{h}"));
-        acc[10].notes.push(format!(
-            "each public timestamp checked against its public record (block {h})"
+            "{} of {} anchors fixed by an RFC 3161 token (TSA {tsa})",
+            fixed.len(),
+            proofs.len() + fixed.len()
         ));
     } else {
-        acc[10].value = Some("pending".into());
-        acc[10].pending = true;
-        let waiting = proofs.iter().filter(|o| matches!(o, Ots::Pending)).count();
-        acc[10].notes.push(format!(
-            "waiting for the public timestamp to confirm (usually within a few hours): {waiting} of {}",
-            proofs.len()
-        ));
+        report_ots(&mut acc, &proofs);
     }
-
+    acc[10].notes.extend(tsa_notes);
     // 12. content, and disclosed values (§2.3) wherever a record carries them
     for x in &recs {
         let local = opts.contents.get(&x.hash);
@@ -1905,6 +1902,55 @@ fn check_client_sig(x: &Rec, agent_keys: &[AgentKey]) -> Result<SigKind> {
         &x.hash,
         &x.r.sig,
     )
+}
+
+/// Check 11 from the OpenTimestamps proofs of the anchors no RFC 3161 token fixes (§7).
+fn report_ots(acc: &mut [Acc], proofs: &[Ots]) {
+    let unchecked: Vec<(u64, &str)> = proofs
+        .iter()
+        .filter_map(|o| {
+            if let Ots::Unchecked(h, why) = o {
+                Some((*h, why.as_str()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if proofs.is_empty() {
+        // No proof yet because the batches wait for their anchor: pending, not unchecked.
+        if acc[9].pending && !acc[9].not_checked {
+            acc[10].pending = true;
+            acc[10].notes.push("waiting for the anchor".into());
+        } else {
+            acc[10].not_checked = true;
+        }
+    } else if !unchecked.is_empty() {
+        acc[10].not_checked = true;
+        let blocks: Vec<String> = unchecked.iter().map(|(h, _)| h.to_string()).collect();
+        acc[10].notes.push(format!(
+            "public timestamp not checked ({}); claims block {}",
+            unchecked[0].1,
+            blocks.join(", ")
+        ));
+    } else if proofs.iter().all(|o| matches!(o, Ots::Confirmed(_))) {
+        let h = proofs
+            .iter()
+            .filter_map(|o| if let Ots::Confirmed(h) = o { Some(*h) } else { None })
+            .max()
+            .unwrap();
+        acc[10].value = Some(format!("confirmed@{h}"));
+        acc[10].notes.push(format!(
+            "each public timestamp checked against its public record (block {h})"
+        ));
+    } else {
+        acc[10].value = Some("pending".into());
+        acc[10].pending = true;
+        let waiting = proofs.iter().filter(|o| matches!(o, Ots::Pending)).count();
+        acc[10].notes.push(format!(
+            "waiting for the public timestamp to confirm (usually within a few hours): {waiting} of {}",
+            proofs.len()
+        ));
+    }
 }
 
 /// Check 11 for one anchor: the proof's digest (the anchor hash, §4) and status, and each

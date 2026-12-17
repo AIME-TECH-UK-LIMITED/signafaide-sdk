@@ -221,7 +221,8 @@ export function resetToolRegistry(): void {
   toldDeclare = false;
 }
 
-class Spec {
+/** @internal One wrapped tool: the decision, the checks, the run and the outcome of each call. */
+export class Spec {
   constructor(
     readonly name: string,
     readonly opts: RecordOptions,
@@ -435,7 +436,14 @@ class Spec {
 
   /** A checked call (§8): blocked here, or ruled by the witness when strict, then run with the
    * result checks on what it returned. Sync stays sync unless the call is strict. */
-  private checked(rec: Recorder, d: SignedRecord, plan: Plan, body: () => unknown, ended: () => void): unknown {
+  private checked(
+    rec: Recorder,
+    d: SignedRecord,
+    plan: Plan,
+    body: () => unknown,
+    ended: () => void,
+    output?: (v: unknown) => unknown,
+  ): unknown {
     const async = plan.strict || !!this.opts.strict;
     if (plan.blocked) {
       ended();
@@ -447,8 +455,8 @@ class Spec {
     }
     if (!plan.strict)
       return async
-        ? Promise.resolve().then(() => this.runChecked(rec, d, body, "not_asked", plan.notes))
-        : this.runChecked(rec, d, body, "not_asked", plan.notes);
+        ? Promise.resolve().then(() => this.runChecked(rec, d, body, "not_asked", plan.notes, null, output))
+        : this.runChecked(rec, d, body, "not_asked", plan.notes, null, output);
     rec.strictUsed = true;
     return rec.checks.ruling(d, plan, this.name).then(([ruling, err]) => {
       if (err) {
@@ -456,7 +464,7 @@ class Spec {
         this.notify(rec, plan.notes);
         throw this.refused(rec, d, err, ruling);
       }
-      return this.runChecked(rec, d, body, ruling, plan.notes, plan.receipt ?? null);
+      return this.runChecked(rec, d, body, ruling, plan.notes, plan.receipt ?? null, output);
     });
   }
 
@@ -472,6 +480,7 @@ class Spec {
     ruling: string,
     argNotes: readonly CallNote[] = [],
     receipt: CheckReceiptPass | null = null,
+    output?: (v: unknown) => unknown,
   ): unknown {
     const failed = (e: unknown): never => {
       this.outcomeChecked(rec, d, errorContent(e), outcomeChecks(true, ruling));
@@ -479,7 +488,7 @@ class Spec {
       throw e;
     };
     const done = (v: unknown): unknown => {
-      const value = toJsonable(v) ?? null;
+      const value = toJsonable(output ? output(v) : v) ?? null;
       const results = rec.checks.resultEntries(value, false, declaredName(this.name), !!this.opts.strict);
       const withheld = rec.checks.withheld(this.name, results);
       this.notify(
@@ -551,15 +560,17 @@ class Spec {
 
   /** Run `fn` between a decision and an outcome. Sync stays sync unless strict. `callId` is the
    * model's tool call id, when the adapter has it: the telemetry plug-in matches the call's span
-   * by it. */
-  call(input: unknown, fn: () => unknown, callId?: string): unknown {
+   * by it. `output` picks the value the outcome records (and the result checks read) from what
+   * `fn` returned, for adapters whose call returns more than the tool's result; the caller still
+   * gets what `fn` returned. */
+  call(input: unknown, fn: () => unknown, callId?: string, output?: (v: unknown) => unknown): unknown {
     if (recordingDisabled()) return this.opts.strict ? Promise.resolve().then(fn) : fn();
     // §8 (SDK 0.5.2): the rule set is fetched at start, with or without a checks file, so a tool
     // protected from the console is protected; a call that can wait waits for the first fetch
     // while no version is held (at most RULES_START_WAIT_MS). A plain synchronous function cannot.
     if (!this.syncOnly || this.opts.strict) {
       const wait = getRecorder().checks.startWait();
-      if (wait) return wait.then(() => this.call(input, fn, callId));
+      if (wait) return wait.then(() => this.call(input, fn, callId, output));
     } else getRecorder().checks.start();
     // The telemetry plug-in has already written the decision of the tool span that is running
     // now (it then writes the outcome too): one call, one decision. Not with tool-call checks on:
@@ -614,13 +625,14 @@ class Spec {
       ended();
       return out;
     };
-    if (plan) return this.checked(rec, d, plan, body, ended);
-    const run = () => this.run(rec, d, body);
+    if (plan) return this.checked(rec, d, plan, body, ended, output);
+    const run = () => this.run(rec, d, body, output);
     if (this.opts.strict) return this.strictCheck(rec, d).then(run);
     return run();
   }
 
-  private run(rec: Recorder, d: SignedRecord, fn: () => unknown): unknown {
+  private run(rec: Recorder, d: SignedRecord, fn: () => unknown, output?: (v: unknown) => unknown): unknown {
+    const pick = (v: unknown): unknown => toJsonable(output ? output(v) : v) ?? null;
     let out: unknown;
     try {
       out = fn();
@@ -631,7 +643,7 @@ class Spec {
     if (out && typeof (out as PromiseLike<unknown>).then === "function") {
       return (out as Promise<unknown>).then(
         (v) => {
-          this.outcome(rec, d, { output: toJsonable(v) ?? null });
+          this.outcome(rec, d, { output: pick(v) });
           return v;
         },
         (e) => {
@@ -640,7 +652,7 @@ class Spec {
         },
       );
     }
-    this.outcome(rec, d, { output: toJsonable(out) ?? null });
+    this.outcome(rec, d, { output: pick(out) });
     return out;
   }
 }

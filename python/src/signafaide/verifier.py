@@ -12,7 +12,6 @@ The drand BLS12-381 signature (check 9) is checked with ``py_ecc``, from the ``b
 
 from __future__ import annotations
 
-import base64
 import binascii
 import json
 import re
@@ -23,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import ots
+from . import tsa as tsa_lib
 from ._plural import plural
 from .checks import (
     accept_rules,
@@ -41,6 +41,7 @@ from .coverage import coverage as tool_coverage, coverage_lines, telemetry as to
 from .bitcoin import check_header
 from .crypto import (
     HEX64,
+    b64_standard_decode,
     b64url_decode,
     check_content,
     hash_json,
@@ -605,7 +606,7 @@ def bitcoin_heights(pack: Any) -> List[int]:  # noqa: D401
     out = set()
     for a in pack.get("anchors") if isinstance(pack, dict) and isinstance(pack.get("anchors"), list) else []:
         try:
-            out.update(h for h, _ in ots.bitcoin_attestations(base64.b64decode(a["anchor"]["ots"], validate=True)))
+            out.update(h for h, _ in ots.bitcoin_attestations(b64_standard_decode(a["anchor"]["ots"])))
         except (KeyError, TypeError, ValueError, binascii.Error):
             continue
     return sorted(out)
@@ -629,6 +630,7 @@ def verify_pack(
     agent_keys_plain_http: bool = False,
     by_service: bool = False,
     revoked_service_keys: Optional[List[str]] = None,
+    tsa_roots: Optional[List[bytes]] = None,
 ) -> Report:
     """Verify a pack (dict or path). Raises :class:`KeysRequired` when no service
     keys are given and ``trust_embedded_keys`` is False. ``agent_keys`` is the customer's
@@ -729,6 +731,7 @@ def verify_pack(
         not_independent=not_independent,
         generated=pack["generated"],
         export_sig=pack["export_sig"],
+        tsa_roots=tsa_roots,
     )
     v.project_name = pack.get("project_name")
     v.pq_conflicts = pq_conflicts
@@ -1213,8 +1216,11 @@ class _Verifier:
         generated=None,
         export_sig=None,
         local_bases=None,
+        tsa_roots=None,
     ):
         self.service_keys = service_keys
+        # Spec 1.4: the RFC 3161 trust anchors (DER certificates), None when none were given.
+        self.tsa_roots = tsa_roots
         # Revoked service keys (§5): in the key list and the hash, never used to verify.
         self.people: List[str] = []
         self.revoked: List[str] = list(revoked or [])
@@ -2022,7 +2028,12 @@ class _Verifier:
         batch_times = {h: (seq, rc["batch"]["server_time"]) for (seq, h), rc in batches.items()}
         anchored = set()
         by_seq: Dict[int, Tuple[str, dict]] = {}
+        # The proofs of the anchors, apart from those a verified RFC 3161 token fixes while their
+        # proof is not confirmed (`fixed`).
         proofs: List[tuple] = []
+        fixed: List[tuple] = []
+        latest_token: Optional[tuple] = None
+        tsa_notes: List[str] = []
         for i, entry in enumerate(anchors):
             a10.checked += 1
             errs = _anchor_errors(entry)
@@ -2031,7 +2042,7 @@ class _Verifier:
                 continue
             a = entry["anchor"]
             item = f"anchor {a['seq']}"
-            ah = hash_json({k: v for k, v in a.items() if k not in ("ots", "status", "bitcoin_block")})
+            ah = hash_json({k: v for k, v in a.items() if k not in ("ots", "status", "bitcoin_block", "tsa")})
             created = _epoch_ms(a["created"])
             if not self.any_key("anchor", ah, entry["anchor_sig"], a["created"]):
                 a10.fail(item, "anchor_sig does not verify with any service key active at its creation")
@@ -2056,10 +2067,26 @@ class _Verifier:
             else:
                 by_seq[a["seq"]] = (ah, a)
             a11.checked += 1
+            # Spec 1.4 (§4.1): an RFC 3161 token beside the proof. A verified one fixes the anchor.
+            token = tsa_lib.verify_token(a["tsa"], bytes.fromhex(ah), created, self.tsa_roots) if "tsa" in a else None
+            if token is not None and token[0] == "failed":
+                a11.fail(item, f"RFC 3161 token: {token[1]}")
+            elif token is not None and token[0] == "not_checked":
+                tsa_notes.append(f"RFC 3161 token of anchor {a['seq']} not checked: {token[1]}")
+            elif token is not None and (latest_token is None or token[1] > latest_token[0]):
+                latest_token = (token[1], token[2], token[3])
+            by_token = token is not None and token[0] == "verified"
             try:
-                proofs.append(_ots_check(a, ah, self.bitcoin))
+                o = _ots_check(a, ah, self.bitcoin)
             except ValueError as e:
                 a11.fail(item, str(e))
+                continue
+            # Only an anchor its token fixes and its proof does not confirm is counted apart: a
+            # confirmed proof is reported with the others, token or not.
+            if by_token and o[0] != "confirmed":
+                fixed.append(o)
+            else:
+                proofs.append(o)
         prev = None
         for seq in sorted(by_seq):
             ah, a = by_seq[seq]
@@ -2098,6 +2125,20 @@ class _Verifier:
         elif young:
             a10.pending = True
             a10.notes.append(f"{plural(young, 'batch', 'batches')} not yet anchored")
+        if fixed and all(p[0] == "confirmed" for p in proofs):
+            # Spec 1.4: every anchor fixed, at least one only by its RFC 3161 token.
+            a11.value = f"rfc3161@{latest_token[1] if latest_token else ''}"
+            a11.notes.append(
+                f"{len(fixed)} of {len(proofs) + len(fixed)} anchors fixed by an RFC 3161 token (TSA {latest_token[2] if latest_token else ''})"
+            )
+            a11.notes.extend(tsa_notes)
+            return
+        self.report_ots(proofs)
+        a11.notes.extend(tsa_notes)
+
+    def report_ots(self, proofs: List[tuple]) -> None:
+        """Check 11 from the OpenTimestamps proofs of the anchors no RFC 3161 token fixes (§7)."""
+        a10, a11 = self.acc[9], self.acc[10]
         unchecked = [p for p in proofs if p[0] == "unchecked"]
         if not proofs:
             # No proof yet because the batches wait for their anchor: pending, not unchecked.
@@ -2245,7 +2286,7 @@ def _anchor_errors(entry: Any) -> str:
     if not isinstance(entry, dict) or set(entry) != {"anchor", "anchor_sig", "paths"}:
         return "an anchor entry has exactly anchor, anchor_sig and paths"
     a = entry["anchor"]
-    if not isinstance(a, dict) or set(a) != {
+    if not isinstance(a, dict) or set(a) - {"tsa"} != {
         "v",
         "seq",
         "prev",
@@ -2257,7 +2298,9 @@ def _anchor_errors(entry: Any) -> str:
         "status",
         "bitcoin_block",
     }:
-        return "anchor fields are v, seq, prev, root, size, created, keys_hash, ots, status, bitcoin_block"
+        return "anchor fields are v, seq, prev, root, size, created, keys_hash, ots, status, bitcoin_block, and (spec 1.4) tsa"
+    if "tsa" in a and not isinstance(a["tsa"], str):
+        return "anchor tsa is not a string"
     if (
         a["v"] != 1
         or not _is_u64(a["v"])
@@ -2292,7 +2335,7 @@ def _anchor_errors(entry: Any) -> str:
 def _ots_check(a: dict, anchor_hash: str, bitcoin: Optional[Dict[int, Tuple[bool, Any]]]) -> tuple:
     """("pending",), ("confirmed", h) or ("unchecked", h, why); ValueError on a bad proof."""
     try:
-        data = base64.b64decode(a["ots"], validate=True)
+        data = b64_standard_decode(a["ots"])
     except (binascii.Error, ValueError, TypeError):
         raise ValueError("ots is not standard base64") from None
     digest, height = ots.status(data)

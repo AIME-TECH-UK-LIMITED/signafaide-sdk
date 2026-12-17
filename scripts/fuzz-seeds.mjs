@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Seeds the fuzz corpus (core/fuzz) from the spec's own test data, so libFuzzer starts from real
-// packs, keys documents, receipts and tool definitions and mutates them:
+// packs, keys documents, receipts, tool definitions and RFC 3161 tokens and mutates them:
 //
 //   node scripts/fuzz-seeds.mjs core/fuzz/corpus
 //
-// Writes <dir>/<target>/<n>.json for the targets pack, keys, receipt and tool_definition.
+// Writes <dir>/<target>/<n>.json for the targets pack, keys, receipt and tool_definition, and
+// <dir>/tsa/<n>.der (the DER tokens, also after an 8-byte nonce, and certificates of spec/tsa) for tsa.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,6 +60,23 @@ const seeds = {
     ...v.invalid_envelopes.map((x) => x.envelope),
   ],
 };
+// tsa: raw DER, the tokens and the certificates of spec/tsa.
+const tsaDir = path.join(root, "spec/tsa");
+const der = (pem) =>
+  [...pem.matchAll(/-----BEGIN CERTIFICATE-----([^-]+)-----END CERTIFICATE-----/g)].map((m) =>
+    Buffer.from(m[1].replace(/\s+/g, ""), "base64"),
+  );
+seeds.tsa = fs
+  .readdirSync(tsaDir)
+  .sort()
+  .flatMap((f) =>
+    f.endsWith(".tsr")
+      ? // As a token, and after an 8-byte nonce (the target reads the witness's nonce from there).
+        [fs.readFileSync(path.join(tsaDir, f)), Buffer.concat([Buffer.alloc(8), fs.readFileSync(path.join(tsaDir, f))])]
+      : f.endsWith(".pem")
+        ? der(fs.readFileSync(path.join(tsaDir, f), "utf8"))
+        : [],
+  );
 let total = 0;
 for (const [target, items] of Object.entries(seeds)) {
   const dir = path.join(out, target);
@@ -66,7 +84,9 @@ for (const [target, items] of Object.entries(seeds)) {
   let n = 0;
   for (const item of items) {
     if (item === undefined || item === null) continue;
-    fs.writeFileSync(path.join(dir, `seed-${String(n++).padStart(3, "0")}.json`), JSON.stringify(item));
+    const name = `seed-${String(n++).padStart(3, "0")}`;
+    if (Buffer.isBuffer(item)) fs.writeFileSync(path.join(dir, `${name}.der`), item);
+    else fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(item));
   }
   total += n;
   console.log(`${target}: ${n} seeds`);

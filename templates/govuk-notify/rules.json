@@ -1,0 +1,28 @@
+{
+  "mode": "enforce",
+  "default": "allow",
+  "fail": {},
+  "addresses": {"hosts": [], "cidrs": []},
+  "approved": null,
+  "rules": [
+    {
+      "id": "notify-bulk-send",
+      "about": "More than 50 Notify sends of one kind by one agent in an hour wait for a person.",
+      "action": "hold",
+      "tools": ["notify_send_email", "notify_send_sms", "notify_send_letter", "notify_send_precompiled_letter"],
+      "agents": null,
+      "when": [],
+      "limit": {"calls": 50, "seconds": 3600, "per": "agent_tool"},
+      "state": "calibrating"
+    },
+    {
+      "id": "notify-precompiled-letter-hold",
+      "about": "A precompiled letter carries its address inside the PDF, so its recipient cannot be checked against the user's instruction: each one waits for a person.",
+      "action": "hold",
+      "tools": ["notify_send_precompiled_letter"],
+      "agents": null,
+      "when": [],
+      "state": "on"
+    }
+  ]
+}

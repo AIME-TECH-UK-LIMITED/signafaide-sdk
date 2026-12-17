@@ -211,6 +211,17 @@ describe("mcp server", () => {
     fs.writeFileSync(path.join(other, "pyproject.toml"), "");
     [out] = await call("signafaide_setup", { directory: other });
     expect(out).toContain("framework: langchain");
+    for (const [dep, fw] of [
+      ["agent-framework-core", "agent-framework"],
+      ["strands-agents", "strands"],
+    ]) {
+      const dir = path.join(ctx.root, fw);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, "requirements.txt"), `${dep}\n`);
+      fs.writeFileSync(path.join(dir, "pyproject.toml"), "");
+      const [o] = await call("signafaide_setup", { directory: dir });
+      expect(o).toContain(`framework: ${fw}`);
+    }
     expect(out).toMatch(
       /1\. Install: (uv venv \.venv && uv pip install --python \.venv\/bin\/python|python3 -m venv \.venv && \.venv\/bin\/python -m pip install) signafaide, and add signafaide to requirements\.txt/,
     );
@@ -291,6 +302,15 @@ describe("mcp server", () => {
     expect(ts).toContain("npx signafaide verify");
     const [js] = await call("signafaide_quickstart", { language: "javascript", framework: "langchain" });
     expect(js).toContain("bindTools");
+    // The public-sector frameworks: Python snippets; TypeScript gets the plain one.
+    const [maf] = await call("signafaide_quickstart", { language: "python", framework: "agent-framework" });
+    expect(maf).toContain('middleware=[SignafaideMiddleware(agent="<agent name>")]');
+    const [strands] = await call("signafaide_quickstart", { language: "python", framework: "strands" });
+    expect(strands).toContain('hooks=[SignafaideHooks(agent="<agent name>")]');
+    const [bedrock] = await call("signafaide_quickstart", { language: "python", framework: "bedrock-agents" });
+    expect(bedrock).toContain('@action_group(agent="<agent name>")');
+    const [tsStrands] = await call("signafaide_quickstart", { language: "typescript", framework: "strands" });
+    expect(tsStrands).toContain("claimId: string");
     const [, bad] = await call("signafaide_quickstart", { language: "cobol" });
     expect(bad).toBe(true);
   });

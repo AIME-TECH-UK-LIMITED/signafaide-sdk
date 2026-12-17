@@ -95,6 +95,7 @@
     "ai": "^7.0.173",
     "fast-check": "^4.10.3",
     "langchain": "^1.6.6",
+    "notifications-node-client": "^8.5.0",
     "prettier": "^3.3.3",
     "tsup": "^9.0.0",
     "typescript": "^5.9.3",

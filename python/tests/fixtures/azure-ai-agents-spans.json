@@ -1,0 +1,76 @@
+{
+  "about": "The OpenTelemetry spans of one Azure AI Foundry Agent Service run with a local function tool, as azure-ai-agents 1.1.0 (AIAgentsInstrumentor, content recording on) writes them, made by python/tests/test_azure_foundry.py (mode spans): the run objects of the Agent Service REST API, synthetic ids. Only spans with gen_ai.* or code.function.* attributes, those attributes, and their events. Read by js/test/azure-foundry.test.ts.",
+  "spans": [
+    {
+      "name": "start_thread_run",
+      "attributes": {
+        "gen_ai.agent.id": "asst_1",
+        "gen_ai.operation.name": "start_thread_run",
+        "gen_ai.response.model": "gpt-4o",
+        "gen_ai.system": "az.ai.agents",
+        "gen_ai.thread.id": "thread_1",
+        "gen_ai.thread.run.id": "run_1",
+        "gen_ai.thread.run.status": "queued"
+      },
+      "events": []
+    },
+    {
+      "name": "get_thread_run",
+      "attributes": {
+        "gen_ai.agent.id": "asst_1",
+        "gen_ai.operation.name": "get_thread_run",
+        "gen_ai.response.model": "gpt-4o",
+        "gen_ai.system": "az.ai.agents",
+        "gen_ai.thread.id": "thread_1",
+        "gen_ai.thread.run.id": "run_1",
+        "gen_ai.thread.run.status": "requires_action"
+      },
+      "events": []
+    },
+    {
+      "name": "submit_tool_outputs",
+      "attributes": {
+        "gen_ai.operation.name": "submit_tool_outputs",
+        "gen_ai.response.model": "gpt-4o",
+        "gen_ai.system": "az.ai.agents",
+        "gen_ai.thread.id": "thread_1",
+        "gen_ai.thread.run.id": "run_1",
+        "gen_ai.thread.run.status": "queued"
+      },
+      "events": [
+        {
+          "name": "gen_ai.tool.message",
+          "attributes": {
+            "gen_ai.event.content": "{\"content\": \"{\\\"case\\\": \\\"C-1\\\", \\\"status\\\": \\\"open\\\"}\", \"id\": \"call_1\"}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "get_thread_run",
+      "attributes": {
+        "gen_ai.agent.id": "asst_1",
+        "gen_ai.operation.name": "get_thread_run",
+        "gen_ai.response.model": "gpt-4o",
+        "gen_ai.system": "az.ai.agents",
+        "gen_ai.thread.id": "thread_1",
+        "gen_ai.thread.run.id": "run_1",
+        "gen_ai.thread.run.status": "completed"
+      },
+      "events": []
+    },
+    {
+      "name": "start_thread_run",
+      "attributes": {
+        "gen_ai.agent.id": "asst_1",
+        "gen_ai.operation.name": "start_thread_run",
+        "gen_ai.response.model": "gpt-4o",
+        "gen_ai.system": "az.ai.agents",
+        "gen_ai.thread.id": "thread_1",
+        "gen_ai.thread.run.id": "run_1",
+        "gen_ai.thread.run.status": "completed"
+      },
+      "events": []
+    }
+  ]
+}

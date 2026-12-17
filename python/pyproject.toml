@@ -36,7 +36,10 @@ signafaide = "signafaide.cli:main"
 
 [dependency-groups]
 dev = [
-  "pytest>=7", "langchain-core>=0.3", "openai-agents>=0.2", "py_ecc>=7",
+  "pytest>=7",
+  "langchain-core>=0.3",
+  "openai-agents>=0.2",
+  "py_ecc>=7",
   # The OpenTelemetry span processor, and real instrumentation for its framework tests.
   "opentelemetry-sdk>=1.20",
   "langchain>=1.0",
@@ -44,6 +47,11 @@ dev = [
   "opentelemetry-instrumentation-langchain>=0.60",
   "pydantic-ai-slim>=2",
   "langsmith>=0.14",
+  "notifications-python-client>=10",
+  "agent-framework-core>=1.0 ; python_full_version >= '3.11'",
+  "strands-agents>=1.0",
+  "azure-ai-agents>=1.1",
+  "azure-core-tracing-opentelemetry>=1.0.0b11",
 ]
 
 [tool.hatch.build.targets.wheel]

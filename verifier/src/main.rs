@@ -1,5 +1,5 @@
 //! signafaide-verify <pack.json> --agent-keys <file|url> [--keys <file|url>] [--head head.json]
-//!   [--content <dir|file>] [--timestamp-check <explorer API>] [--offline] [--json]
+//!   [--content <dir|file>] [--timestamp-check <explorer API>] [--offline] [--tsa-roots <file>] [--json]
 //!
 //! signafaide-verify --version | --help
 //!
@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-const USAGE: &str = "usage: signafaide-verify <pack.json> --agent-keys <file|url> [--keys <file|url>] [--head head.json] [--content <dir|file>] [--timestamp-check <explorer API URL>] [--offline] [--trust-embedded-keys] [--trust-embedded-agent-keys] [--json]\n       signafaide-verify --version | --help\n\nWithout --keys, the service keys pinned in this release are used and, unless --offline, checked against the hosted witness's published keys; a difference stops the run.";
+const USAGE: &str = "usage: signafaide-verify <pack.json> --agent-keys <file|url> [--keys <file|url>] [--head head.json] [--content <dir|file>] [--timestamp-check <explorer API URL>] [--offline] [--tsa-roots <certificates file>] [--trust-embedded-keys] [--trust-embedded-agent-keys] [--json]\n       signafaide-verify --version | --help\n\nWithout --keys, the service keys pinned in this release are used and, unless --offline, checked against the hosted witness's published keys; a difference stops the run. An RFC 3161 token on an anchor is verified only against the trust anchors given with --tsa-roots (PEM or DER certificates); there is no default.";
 /// The SDK release this binary was built from (the release check compares it with the packages).
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Esplora-style API (`GET /block-height/{h}`, `GET /block/{hash}/header`); blockstream.info/api works too.
@@ -49,6 +49,7 @@ struct Args {
     bitcoin: String,
     offline: bool,
     json: bool,
+    tsa_roots: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -64,6 +65,7 @@ fn parse_args() -> Result<Args, String> {
         bitcoin: DEFAULT_BITCOIN.into(),
         offline: false,
         json: false,
+        tsa_roots: None,
     };
     let mut pack = None;
     while let Some(arg) = it.next() {
@@ -83,6 +85,12 @@ fn parse_args() -> Result<Args, String> {
                     .ok_or("--timestamp-check needs an explorer API URL such as https://mempool.space/api")?
             }
             "--offline" => a.offline = true,
+            "--tsa-roots" => {
+                a.tsa_roots = Some(
+                    it.next()
+                        .ok_or("--tsa-roots needs a file of the TSA trust anchors (PEM or DER certificates)")?,
+                )
+            }
             "--trust-embedded-keys" => a.trust_embedded = true,
             "--trust-embedded-agent-keys" => a.trust_embedded_agent_keys = true,
             "--json" => a.json = true,
@@ -433,6 +441,13 @@ fn run() -> Result<bool, String> {
             })
             .collect::<BTreeMap<_, _>>()
     });
+    let tsa_roots =
+        match &args.tsa_roots {
+            Some(f) => Some(std::fs::read(f).map_err(|e| format!("{f}: {e}")).and_then(|b| {
+                signafaide_core::tsa::read_certificates(&b).map_err(|e| format!("--tsa-roots {f}: {e}"))
+            })?),
+            None => None,
+        };
     let inputs = Inputs {
         keys: keys.as_deref(),
         trust_embedded_keys: args.trust_embedded,
@@ -445,6 +460,7 @@ fn run() -> Result<bool, String> {
         bitcoin,
         keys_plain_http,
         agent_keys_plain_http,
+        tsa_roots,
     };
     let mut report = verify_text(&pack, &inputs).map_err(|e| e.0)?;
     if other_keys {

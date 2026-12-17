@@ -1,0 +1,13 @@
+[project]
+name = "signafaide-example-microsoft-agent-framework"
+version = "1.0.0"
+description = "A Microsoft Agent Framework agent whose refund_order tool is protected by signafAIde."
+requires-python = ">=3.11"
+dependencies = ["signafaide>=0.7.0", "agent-framework-core>=1.0"]
+
+[tool.uv]
+package = false
+
+# The SDK in this repository. Outside it, delete these two lines: uv takes signafaide from PyPI.
+[tool.uv.sources]
+signafaide = { path = "../../python", editable = true }

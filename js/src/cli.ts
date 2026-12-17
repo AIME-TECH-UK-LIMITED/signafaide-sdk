@@ -547,7 +547,8 @@ export const COMMANDS: Record<string, Command> = {
   verify: {
     help: "verify a pack or the local state; exit 0 PASS, 1 FAIL, 2 unreadable input",
     usage:
-      "verify [pack.json] [--keys <file|url>] [--agent-keys <file|url>] [--head head.json] [--timestamp-check <url>] [--offline] [--trust-embedded-keys] [--trust-embedded-agent-keys] [--content <file|dir>] [--fail-on-pending-send] [--json]\n" +
+      "verify [pack.json] [--keys <file|url>] [--agent-keys <file|url>] [--head head.json] [--timestamp-check <url>] [--offline] [--tsa-roots <file>] [--trust-embedded-keys] [--trust-embedded-agent-keys] [--content <file|dir>] [--fail-on-pending-send] [--json]\n" +
+      "  --tsa-roots: PEM or DER certificates, the trust anchors of RFC 3161 tokens on the anchors (spec 1.4; no default)\n" +
       "  --head: the customer's .signafaide/head.json (their newest receipt per agent). It proves no record was cut from the end of the pack; the customer sends it with the pack.\n" +
       "  without a pack: checks this machine's records; a BLOCKED chain always exits 1, and --fail-on-pending-send also fails while records wait to be co-signed (for CI)",
     options: {
@@ -559,6 +560,7 @@ export const COMMANDS: Record<string, Command> = {
       "timestamp-check": { type: "string" },
       bitcoin: { type: "string" },
       offline: { type: "boolean" },
+      "tsa-roots": { type: "string" },
       content: { type: "string" },
       json: { type: "boolean" },
       "fail-on-pending-send": { type: "boolean" },
@@ -577,6 +579,7 @@ export const COMMANDS: Record<string, Command> = {
           offline: v.offline,
           content: v.content,
           failOnPendingSend: v["fail-on-pending-send"],
+          tsaRoots: v["tsa-roots"],
         });
       } catch (e) {
         err(`signafaide: ${(e as Error).message}`);

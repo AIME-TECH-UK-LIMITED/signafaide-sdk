@@ -9,7 +9,10 @@
     "plain",
     "langchain",
     "openai-agents",
-    "vercel-ai"
+    "vercel-ai",
+    "agent-framework",
+    "strands",
+    "bedrock-agents"
   ],
   "install": {
     "python": "uv add signafaide (uv projects), poetry add signafaide (Poetry), else: python3 -m venv .venv && .venv/bin/python -m pip install signafaide",
@@ -35,7 +38,10 @@
     "python": {
       "plain": "import signafaide\n\n# one agent name in every call, so one project is one agent in the console and in proofs\n@signafaide.record(agent=\"<agent name>\")\ndef approve_payout(claim_id: str, amount: float): ...\n\n# or wrap existing functions without touching their definitions:\napprove_payout, escalate = signafaide.wrap_tools([approve_payout, escalate], agent=\"<agent name>\")\n\n# a decision that is not a tool call:\nsignafaide.note(\"routing\", {\"reason\": \"amount over limit\"}, agent=\"<agent name>\")",
       "langchain": "import signafaide\n\n# @tool functions or BaseTool instances; the copies record every invoke and still work with bind_tools\ntools = signafaide.wrap_tools([lookup_order, refund], agent=\"<agent name>\")\nagent = create_agent(model, tools=tools)",
-      "openai-agents": "import signafaide\nfrom agents import Agent\n\nagent = Agent(name=\"support\", tools=signafaide.wrap_tools([lookup_order, refund], agent=\"<agent name>\"))  # @function_tool tools"
+      "openai-agents": "import signafaide\nfrom agents import Agent\n\nagent = Agent(name=\"support\", tools=signafaide.wrap_tools([lookup_order, refund], agent=\"<agent name>\"))  # @function_tool tools",
+      "agent-framework": "from agent_framework import Agent\nfrom signafaide.agent_framework import SignafaideMiddleware\n\n# one function middleware records every function call the agent makes, MCP tools included\nagent = Agent(client=client, tools=[lookup_case, issue_payment], middleware=[SignafaideMiddleware(agent=\"<agent name>\")])",
+      "strands": "from strands import Agent\nfrom signafaide.strands import SignafaideHooks\n\n# one hook provider records every tool call the agent makes, MCP tools included\nagent = Agent(tools=[lookup_case, close_case], hooks=[SignafaideHooks(agent=\"<agent name>\")])",
+      "bedrock-agents": "from signafaide.bedrock import action_group\n\n# each call the action group's Lambda function handles is recorded before the handler runs\n@action_group(agent=\"<agent name>\")\ndef lambda_handler(event, context):\n    ...  # your handler, unchanged"
     },
     "typescript": {
       "plain": "import { note, record, wrapTools } from \"signafaide\";\n\nconst approvePayout = record(async (claimId: string, amount: number) => {\n  /* ... */\n}, { name: \"approve_payout\", agent: \"<agent name>\" });\n\n// one agent name in every call, so one project is one agent in the console and in proofs\n// or wrap existing functions (object key = recorded name):\nconst tools = wrapTools({ approve_payout: approvePayout, escalate }, { agent: \"<agent name>\" });\n\n// a decision that is not a tool call:\nnote(\"routing\", { reason: \"amount over limit\" }, { agent: \"<agent name>\" });",

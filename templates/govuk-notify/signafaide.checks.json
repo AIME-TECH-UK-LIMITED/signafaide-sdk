@@ -1,0 +1,23 @@
+{
+  "format": "signafaide-checks/2",
+  "checks": {"secret": true, "address": true, "changed_tool": true, "fingerprint": true, "hidden_instruction": true},
+  "tools": {
+    "notify_send_email": {"protect": false, "mode": "enforce"},
+    "notify_send_sms": {"protect": false, "mode": "enforce"},
+    "notify_send_letter": {"protect": false, "mode": "enforce"}
+  },
+  "addresses": {"hosts": [], "cidrs": [], "resolve": false},
+  "rules": {
+    "default": "allow",
+    "rules": [
+      {
+        "id": "notify-recipient-origin",
+        "about": "Send an email, text message or letter only to a recipient named in the user's instruction: one the agent read elsewhere, or a send with no instruction to check it against, is blocked.",
+        "action": "block",
+        "tools": ["notify_send_email", "notify_send_sms", "notify_send_letter"],
+        "agents": null,
+        "when": [{"field": "/recipient_origin", "op": "ne", "value": "instruction"}]
+      }
+    ]
+  }
+}

@@ -28,6 +28,7 @@ import { plural } from "./plural.js";
 import { recordHash, type SignedRecord } from "./records.js";
 import type { State } from "./state.js";
 import { DEFAULT_TIMESTAMP_URL, lookupTimestamps } from "./timestamps.js";
+import { readCertificates } from "./tsa.js";
 import { loadContent, plainHttp, readInput } from "./pack-inputs.js";
 import {
   DRAND_NOT_CHECKED,
@@ -64,6 +65,13 @@ export {
   type WrapOptions,
 } from "./record.js";
 export { notes, onNote, type CallNote, type NoteHandler } from "./notes.js";
+export {
+  NOTIFY_TOOL_NAMES,
+  recipientOrigin,
+  wrapNotify,
+  type NotifyOptions,
+  type RecipientOrigin,
+} from "./govuk-notify.js";
 export {
   Recorder,
   configure,
@@ -169,6 +177,9 @@ export interface VerifyOptions {
   /** Local state: fail (exit 1) when any record has not been co-signed yet, for CI. A BLOCKED
    * chain always fails. */
   failOnPendingSend?: boolean;
+  /** Spec 1.4: a file (or its bytes) of PEM or DER certificates, the trust anchors of the RFC 3161
+   * tokens on a pack's anchors. No default: without it a token is not checked, never verified. */
+  tsaRoots?: string | Uint8Array;
 }
 
 /** The signed heads local chains continue after (§8, chains started on an empty disk). */
@@ -360,7 +371,19 @@ export async function verify(pack?: string | object | null, opts: VerifyOptions 
       opts.offline || !heights.length
         ? null
         : await lookupTimestamps(opts.timestampCheck ?? DEFAULT_TIMESTAMP_URL, heights);
+    let tsaRoots: Uint8Array[] | null = null;
+    if (opts.tsaRoots !== undefined) {
+      const data = typeof opts.tsaRoots === "string" ? new Uint8Array(fs.readFileSync(opts.tsaRoots)) : opts.tsaRoots;
+      try {
+        tsaRoots = readCertificates(data);
+      } catch (e) {
+        throw new Error(
+          `--tsa-roots ${typeof opts.tsaRoots === "string" ? opts.tsaRoots : ""}: ${(e as Error).message}`,
+        );
+      }
+    }
     report = verifyPack(p, keys, {
+      tsaRoots,
       trustEmbeddedKeys: opts.trustEmbeddedKeys,
       agentKeys,
       trustEmbeddedAgentKeys: opts.trustEmbeddedAgentKeys,
