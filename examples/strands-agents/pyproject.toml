@@ -3,7 +3,7 @@ name = "signafaide-example-strands-agents"
 version = "1.0.0"
 description = "A Strands Agents agent whose refund_order tool is protected by signafAIde."
 requires-python = ">=3.10"
-dependencies = ["signafaide>=0.7.0", "strands-agents>=1.0"]
+dependencies = ["signafaide>=0.8.0", "strands-agents>=1.0"]
 
 [tool.uv]
 package = false
