@@ -52,6 +52,19 @@ dev = [
   "strands-agents>=1.0",
   "azure-ai-agents>=1.1",
   "azure-core-tracing-opentelemetry>=1.0.0b11",
+  # On Python 3.10, langsmith and langgraph-sdk still import orjson: this serves them the patched fork.
+  "meteorjson[orjson]>=3.13 ; python_full_version < '3.11'",
+]
+
+# orjson has no fixed release (GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86, GHSA-gxwc-9pfr-x84p,
+# GHSA-xx49-6mph-j9xm), so it is never installed here. From the versions below its two users depend on
+# the patched fork meteorjson instead; those versions need Python 3.11, hence the dev dependency
+# above for 3.10. Only uv reads this; the published metadata does not change.
+[tool.uv]
+exclude-dependencies = ["orjson"]
+constraint-dependencies = [
+  "langsmith>=0.16.11 ; python_full_version >= '3.11'",
+  "langgraph-sdk>=0.4.16 ; python_full_version >= '3.11'",
 ]
 
 [tool.hatch.build.targets.wheel]
