@@ -1433,6 +1433,28 @@ fn published_service_keys() {
     }
 }
 
+/// The Ed25519-only witness key, retired when the witness switched to its hybrid key: what it signed
+/// before that still verifies, a signature by it for a later time is refused, offline too.
+#[test]
+fn retired_service_key_is_refused_after_its_end() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../spec/service-keys.json");
+    let doc: KeysDocument = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let status = |at: &str| keyset::key_status(&doc.keys, &[], "7eb0111937aeef44", at).map(|k| k.key_id.clone());
+    assert!(status("2026-11-16T21:05:13.244Z").is_ok());
+    assert!(status("2026-12-30T02:14:35.853Z").is_ok());
+    assert_eq!(status("2026-12-30T02:14:35.854Z"), Err("not_active"));
+    assert_eq!(status("2027-01-01T00:00:00.000Z"), Err("not_active"));
+    // Every key pinned without an end is hybrid: no Ed25519-only key verifies anything made from now on.
+    let hybrid: Vec<&str> = doc.pq_keys.iter().map(|k| k.key_id.as_str()).collect();
+    for k in doc.keys.iter().filter(|k| k.valid_to.is_none()) {
+        assert!(
+            hybrid.contains(&k.key_id.as_str()),
+            "{} is Ed25519 only and open-ended",
+            k.key_id
+        );
+    }
+}
+
 /// `key_lifecycle` (spec §5, §7): the packs and the cross-check cases, by the core's own code.
 #[test]
 fn key_lifecycle_vectors() {

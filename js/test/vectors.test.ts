@@ -474,4 +474,21 @@ describe("the published service keys (SPEC §5, spec 1.1)", () => {
     const { DEFAULT_REVOKED } = await import("../src/checks-runtime.js");
     expect((JSON.parse(spec).revoked ?? []).map((r: { key_id: string }) => r.key_id)).toEqual(DEFAULT_REVOKED);
   });
+
+  it("the retired Ed25519-only key verifies nothing signed from its end on; older signatures still do", async () => {
+    const keys = [...(await import("../src/checks-runtime.js")).DEFAULT_SERVICE_KEYS];
+    const old = keys.find((k) => k.key_id === "7eb0111937aeef44")!;
+    expect(C.keyActive(old, "2026-12-30T02:14:35.853Z")).toBe(true);
+    const problem = (at: string) => C.keyProblem(keys, [], old.key_id, at, "batch", "0".repeat(64), "x");
+    expect(problem("2026-12-30T02:14:35.853Z")).toBe("signature"); // the window is open: only the signature is judged
+    expect(problem("2026-12-30T02:14:35.854Z")).toBe("not_active");
+    expect(keys.filter((k) => k.valid_to == null && !k.pq_public_key)).toEqual([]);
+    // A pack that key signed in November (examples/review-demo) still passes with the pinned keys.
+    const demo = (f: string) =>
+      JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../examples/review-demo", f), "utf8"));
+    const r = verifyPack(demo("pack.json"), keys, {
+      agentKeys: parseAgentKeys(demo("agent-keys.json")),
+    });
+    expect(r.ok, String(r)).toBe(true);
+  });
 });

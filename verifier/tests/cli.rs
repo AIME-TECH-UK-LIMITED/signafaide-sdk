@@ -619,6 +619,16 @@ fn pinned_set_note() {
     }
 }
 
+/// A pack the witness's retired Ed25519-only key signed while it was in use still passes with the
+/// keys pinned in this release.
+#[test]
+fn packs_signed_before_a_pinned_key_was_retired_still_pass() {
+    let demo = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/review-demo");
+    let (pack, agents) = (format!("{demo}/pack.json"), format!("{demo}/agent-keys.json"));
+    let (code, out) = run(&[&pack, "--agent-keys", &agents, "--offline"]);
+    assert_eq!(code, 0, "{out}");
+}
+
 /// A key the supplied document lists as revoked is never used: the batches it signed fail.
 #[test]
 fn revoked_keys_in_the_supplied_document_are_not_used() {
