@@ -1,6 +1,8 @@
 # Weekly dependency updates, one grouped pull request per ecosystem and folder.
 # cooldown: a version is proposed 7 days after its release, because a bad release is usually withdrawn within days.
 # GitHub does not apply it to security updates.
+# uv does: exclude-newer in python/ and python-langchain/ also holds back a security fix. For an urgent one, add
+# exclude-newer-package = { the-package = false } under [tool.uv] there, and remove it when the fix is 7 days old.
 version: 2
 updates:
   - package-ecosystem: github-actions
