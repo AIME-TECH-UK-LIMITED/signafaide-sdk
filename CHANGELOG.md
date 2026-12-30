@@ -4,6 +4,10 @@ Notable changes to the signafAIde SDK: the TypeScript and Python packages, the M
 Every release shares one version number and is a git tag; changes to the spec (`spec/SPEC.md`) are noted with the release that made them.
 Records and packs written by a version verify with that version and later ones, unless an entry says otherwise.
 
+## Unreleased
+
+- The hosted witness's old service key `7eb0111937aeef44` (Ed25519 only) is pinned with its end, 2026-12-30T02:14:35.854Z, when the witness switched to the hybrid key `70598609b1e97f23`. Every verifier and SDK refuses a signature by it for that time or later, offline too; records, packs and anchors it signed before verify as they did. Released versions up to 0.8.0 pin it with no end: `signafaide-verify` applies the end from the published list when it is online, and not with `--offline`.
+
 ## v0.8.0 (2026-12-17)
 
 Public-sector frameworks, and spec 1.4: an RFC 3161 time-stamp token beside OpenTimestamps. Records and packs written by 0.7.0 verify unchanged; a pack whose anchors hold a token (`tsa`) needs a verifier of 0.8.0 or later.

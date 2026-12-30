@@ -456,6 +456,27 @@ def test_the_published_service_keys_ship_with_the_package():
     assert [r["key_id"] for r in json.loads(spec).get("revoked", [])] == list(DEFAULT_REVOKED)
 
 
+def test_the_retired_ed25519_only_key_verifies_nothing_signed_from_its_end_on():
+    """The witness switched to its hybrid key: its old key keeps verifying what it signed before."""
+    from signafaide.checks import key_active, key_problem
+    from signafaide.checks_runtime import DEFAULT_SERVICE_KEYS
+
+    keys = list(DEFAULT_SERVICE_KEYS)
+    old = next(k for k in keys if k["key_id"] == "7eb0111937aeef44")
+
+    def problem(at):
+        return key_problem(keys, [], old["key_id"], at, "batch", "0" * 64, "x")
+
+    assert key_active(old, "2026-12-30T02:14:35.853Z")
+    assert problem("2026-12-30T02:14:35.853Z") == "signature"  # the window is open: only the signature is judged
+    assert problem("2026-12-30T02:14:35.854Z") == "not_active"
+    assert [k["key_id"] for k in keys if k["valid_to"] is None and not k.get("pq_public_key")] == []
+    # A pack that key signed in November (examples/review-demo) still passes with the pinned keys.
+    demo = Path(__file__).resolve().parents[2] / "examples" / "review-demo"
+    r = verify_pack(demo / "pack.json", keys, agent_keys=load_agent_keys(str(demo / "agent-keys.json")))
+    assert r.ok, str(r)
+
+
 def test_hybrid_signatures(v):
     """Spec 1.2: hybrid keys from their seeds (FIPS 204 keygen agrees across languages), the vectors'
     signatures verify, every downgrade or damaged case fails, and signing here verifies there."""
