@@ -7,6 +7,9 @@ dependencies = ["signafaide"]
 
 [tool.uv]
 package = false
+# Take a package version 7 days after its release (uv 0.9.26 or later), but signafaide at once.
+exclude-newer = "7 days"
+exclude-newer-package = { signafaide = false }
 
 # The SDK in this repository. Outside it, delete these two lines: uv takes signafaide from PyPI.
 [tool.uv.sources]
