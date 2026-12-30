@@ -1,4 +1,6 @@
 # Weekly dependency updates, one grouped pull request per ecosystem and folder.
+# cooldown: a version is proposed 7 days after its release, because a bad release is usually withdrawn within days.
+# GitHub does not apply it to security updates.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -7,6 +9,8 @@ updates:
       - "/action"
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     # ossf/scorecard-action v2.6.0's image cannot be pulled (upstream issue 1752): stay on v2.5.0 until it is fixed.
     ignore:
       - dependency-name: "ossf/scorecard-action"
@@ -20,6 +24,8 @@ updates:
     directory: "/js"
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     # The signing and hashing libraries the SDK and the verifier check signatures with: a major
     # version is a deliberate change, tested against every vector, never a routine update.
     ignore:
@@ -35,6 +41,8 @@ updates:
       - "/python-langchain"
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       python:
         patterns: ["*"]
@@ -45,6 +53,8 @@ updates:
       - "/verifier"
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       cargo:
         patterns: ["*"]

@@ -61,6 +61,8 @@ dev = [
 # the patched fork meteorjson instead; those versions need Python 3.11, hence the dev dependency
 # above for 3.10. Only uv reads this; the published metadata does not change.
 [tool.uv]
+# Lock a package version 7 days after its release: a bad release is usually withdrawn within days.
+exclude-newer = "7 days"
 exclude-dependencies = ["orjson"]
 constraint-dependencies = [
   "langsmith>=0.16.11 ; python_full_version >= '3.11'",

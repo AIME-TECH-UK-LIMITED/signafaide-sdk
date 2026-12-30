@@ -9,6 +9,10 @@ resolution-markers = [
     "python_full_version < '3.11'",
 ]
 
+[options]
+exclude-newer = "2026-12-23T01:19:07.096075137Z"
+exclude-newer-span = "P7D"
+
 [manifest]
 constraints = [
     { name = "langgraph-sdk", marker = "python_full_version >= '3.11'", specifier = ">=0.4.16" },
