@@ -12,7 +12,7 @@ A small release: the hosted witness's old service key now has its end date in ev
 
 - The hosted witness's old service key `7eb0111937aeef44` (Ed25519 only) is pinned with its end, 2026-12-30T02:14:35.854Z. Every verifier and SDK refuses a signature by it for that time or later, offline too; records, packs and anchors it signed before verify as they did. Versions up to 0.8.0 pin it with no end: `signafaide-verify` applies the end from the published list when it is online but not with `--offline`, and the SDKs' checks before a call do not apply it.
 - The GitHub Action examples pin the action's v0.8.0 commit (they still pinned v0.7.0).
-- Development only, nothing in the published packages: dependency alerts cleared in the lockfiles, and a new version of a dependency waits 7 days before this repository takes it.
+- Development only: dependency alerts cleared, and a new version of a dependency waits 7 days before this repository takes it. Neither changes the code or the dependencies you install. The source files do show them: the Python sdists hold the new tests, and `signafaide`'s also its `uv.lock` and uv settings; the npm `signafaide` package's `package.json` has a newer `@openai/agents-core` in its dev dependencies and no `tar` override, both of which npm ignores when you install the package.
 
 ## v0.8.0 (2026-12-17)
 
