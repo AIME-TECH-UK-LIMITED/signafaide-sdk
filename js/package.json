@@ -1,6 +1,6 @@
 {
   "name": "signafaide",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Checks risky AI agent tool calls before they run: an independent witness allows or blocks them under your rules, and every call is signed and verifiable offline.",
   "license": "Apache-2.0",
   "type": "module",
@@ -101,6 +101,9 @@
     "typescript": "^5.9.3",
     "vitest": "^4.1.12",
     "zod": "^4.6.7"
+  },
+  "overrides": {
+    "tar": "8.2.1"
   },
   "repository": {
     "type": "git",

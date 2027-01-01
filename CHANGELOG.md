@@ -4,9 +4,15 @@ Notable changes to the signafAIde SDK: the TypeScript and Python packages, the M
 Every release shares one version number and is a git tag; changes to the spec (`spec/SPEC.md`) are noted with the release that made them.
 Records and packs written by a version verify with that version and later ones, unless an entry says otherwise.
 
-## Unreleased
+## v0.8.1 (2027-01-01)
 
-- The hosted witness's old service key `7eb0111937aeef44` (Ed25519 only) is pinned with its end, 2026-12-30T02:14:35.854Z, when the witness switched to the hybrid key `70598609b1e97f23`. Every verifier and SDK refuses a signature by it for that time or later, offline too; records, packs and anchors it signed before verify as they did. Released versions up to 0.8.0 pin it with no end: `signafaide-verify` applies the end from the published list when it is online, and not with `--offline`.
+A small release: the hosted witness's old service key now has its end date in every package. On 30 December 2026 at 02:14 UTC the witness switched to the hybrid key `70598609b1e97f23` (Ed25519 + ML-DSA-65), which 0.7.0 and 0.8.0 already know. No code, protocol, setting or file format changes: records, packs, anchors, rule sets and receipts from earlier versions verify as they did.
+
+**What to do.** On 0.7.0 or 0.8.0: nothing breaks if you stay; upgrade when convenient, and use 0.8.1 to check packs with `--offline`. On 0.6.0 or older: upgrade now. Those versions do not know the new key, so since the switch they refuse every call to a protected tool (one wrapped with `protect`, or set to Stop in the console).
+
+- The hosted witness's old service key `7eb0111937aeef44` (Ed25519 only) is pinned with its end, 2026-12-30T02:14:35.854Z. Every verifier and SDK refuses a signature by it for that time or later, offline too; records, packs and anchors it signed before verify as they did. Versions up to 0.8.0 pin it with no end: `signafaide-verify` applies the end from the published list when it is online but not with `--offline`, and the SDKs' checks before a call do not apply it.
+- The GitHub Action examples pin the action's v0.8.0 commit (they still pinned v0.7.0).
+- Development only: dependency alerts cleared, and a new version of a dependency waits 7 days before this repository takes it. Neither changes the code or the dependencies you install. The source files do show them: the Python sdists hold the new tests, and `signafaide`'s also its `uv.lock` and uv settings; the npm `signafaide` package's `package.json` has a newer `@openai/agents-core` in its dev dependencies and a newer `tar` override, both of which npm ignores when you install the package.
 
 ## v0.8.0 (2026-12-17)
 
