@@ -102,6 +102,9 @@
     "vitest": "^4.1.12",
     "zod": "^4.6.7"
   },
+  "overrides": {
+    "tar": "8.2.1"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/AIME-TECH-UK-LIMITED/signafaide-sdk.git",
